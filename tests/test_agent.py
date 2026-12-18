@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from helpers import SURE_HEALTHY, SURE_ILL, UNSURE, call, decision, limits_for, toy_tool
-from medgemma_tools import Agent, ClassifierTool, MedicalTool, MockLLM, ScriptedLLM, check_decision, guard
+from medgemma_tools import Agent, ClassifierTool, MedicalTool, MockLLM
+from medgemma_tools.agent import check_decision, guard
+from medgemma_tools.llm import ScriptedLLM
 
 LOOK = call('classify', case_id='7')
 
@@ -319,7 +321,7 @@ def test_run_dataset_writes_goes_on_and_refuses_another_version(tmp_path):
     assert [r['id'] for r in records] == ['a', 'b'] and len(calls) == 4
     again = Agent(Counting(), [toy_tool()]).run_dataset(cases(), out=out)                # a and b are read from the file, only c is run
     assert [r['id'] for r in again] == ['a', 'b', 'c'] and len(calls) == 6
-    lines = [json.loads(line) for line in open(out)]
+    lines = [json.loads(line) for line in open(out, encoding='utf-8')]
     assert [r['id'] for r in lines] == ['a', 'b', 'c'] and lines == again
     assert (lines[0]['y'], lines[0]['p'], lines[0]['rule'], lines[0]['person'], lines[0]['site']) == ({'DR': 1}, {'DR': 0.93}, {'DR': 'present'}, 'p1', 'X')
     assert (lines[2]['y'], lines[2]['person'], lines[2]['site'], lines[2]['rule']) == ({'DR': None}, 'c', None, {'DR': 'refer'})

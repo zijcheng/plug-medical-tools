@@ -64,7 +64,7 @@ def test_seed_of_a_case():
 def test_the_settings_the_runs_were_made_with_are_the_defaults():
     defaults = {k: v.default for k, v in inspect.signature(L.MedGemma.__init__).parameters.items() if v.default is not inspect.Parameter.empty}
     assert defaults == dict(model='google/medgemma-2-E4B-it', image_tokens=1120, max_new_tokens=1024, sample=False, run=0, thinking=False,
-                            local_files_only=False, weights=True)
+                            device=None, dtype=None, local_files_only=False, weights=True)       # device and number format: what the machine has
     assert L.SAMPLING == dict(do_sample=True, temperature=1.0, top_p=0.95, top_k=64)         # the model card's, for sample=True
 
 

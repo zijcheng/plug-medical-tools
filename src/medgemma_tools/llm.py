@@ -1,7 +1,7 @@
 """The language models behind the agent. Each is a function
     llm(messages, tools) -> {'content': text, 'tool_calls': [{'name', 'arguments'}], 'reasoning': text, 'raw': text}
 
-    MedGemma(model)           MedGemma 2 (or Gemma 4) in this process, through transformers
+    MedGemma(model)           MedGemma 2 in this process, through transformers: on an NVIDIA card, a Mac's GPU or the CPU
     OpenAIServer(url, model)  any server with the OpenAI chat interface (vLLM, llama.cpp, Ollama)
     MockLLM()                 no model at all: calls every tool and decides as the tools say. For trying the pipeline on a CPU.
     ScriptedLLM(answers)      says what it is told to: for tests
@@ -106,24 +106,34 @@ class MedGemma:
                       processor uses for a single image; Gemma 4's uses 280. The number has to be handed to the
                       processor at every call, which this class does.
     sample            False (default): the most likely word each time. True: words drawn with the model card's settings
-                      (SAMPLING), seeded per case. In our runs drawing made malformed decisions MORE frequent.
+                      (SAMPLING), seeded per case; malformed decisions then get more frequent.
     max_new_tokens    per turn. MedGemma 2 writes a few hundred tokens of reasoning before every call; now and then the
                       reasoning runs in a circle up to this limit, the turn then holds no call and the case is referred.
     thinking          the chat template's switch for extended reasoning
+    device            'cuda', 'mps' or 'cpu'; default: the best this machine has (devices.pick_device)
+    dtype             the number format of the weights; default: what is safe on the device (devices.pick_dtype)
     local_files_only  True: nothing is fetched from the Hub (the model must have been downloaded before)
     weights           False: the processor only (for tests of the prompt)"""
 
     def __init__(self, model='google/medgemma-2-E4B-it', image_tokens=1120, max_new_tokens=1024, sample=False, run=0, thinking=False,
-                 local_files_only=False, weights=True):
+                 device=None, dtype=None, local_files_only=False, weights=True):
         import torch
         from transformers import AutoModelForMultimodalLM, AutoProcessor
+        from .devices import pick_device, pick_dtype
         self.torch, self.name, self.max_new_tokens, self.thinking = torch, model, max_new_tokens, thinking
         self.image_tokens, self.sample, self.run = image_tokens, sample, run
         self.processor = AutoProcessor.from_pretrained(model, local_files_only=local_files_only)
-        self.model = None
-        if weights:                                  # use_kernels=False: no compiled code is fetched from the Hub
-            self.model = AutoModelForMultimodalLM.from_pretrained(model, dtype=torch.bfloat16, device_map='auto', use_kernels=False,
-                                                                  local_files_only=local_files_only).eval()
+        self.model = self.device = self.dtype = None
+        if weights:
+            self.device = pick_device(device)
+            self.dtype = dtype if dtype is not None else pick_dtype(self.device)
+            how = dict(dtype=self.dtype, use_kernels=False, local_files_only=local_files_only)     # use_kernels=False: no compiled code is fetched
+            if self.device.type == 'cuda' and self.device.index is None:
+                how['device_map'] = 'auto'                       # NVIDIA: spread over the cards there are
+            self.model = AutoModelForMultimodalLM.from_pretrained(model, **how)
+            if 'device_map' not in how:                          # one named card, a Mac's GPU, the CPU: loaded, then moved there
+                self.model = self.model.to(self.device)
+            self.model.eval()
 
     def describe(self):
         return dict(model=self.name, image_tokens=self.image_tokens, max_new_tokens=self.max_new_tokens, thinking=self.thinking,
@@ -146,8 +156,7 @@ class MedGemma:
 # ------------------------------------------------------------------------------------- a server
 class OpenAIServer:
     """A server with the OpenAI chat interface, e.g. vLLM started with --enable-auto-tool-choice --tool-call-parser gemma4.
-    url: up to and including /v1. The requests and the reading of the answers are tested against a stand-in server;
-    no run of ours has gone through a real one."""
+    url: up to and including /v1. Tested against a stand-in server only."""
 
     def __init__(self, url, model, max_new_tokens=1024):
         self.url, self.model, self.max_new_tokens = url.rstrip('/') + '/chat/completions', model, max_new_tokens

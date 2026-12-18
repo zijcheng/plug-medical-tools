@@ -13,11 +13,12 @@ which cases may go out without a doctor.
 
 Research software. Not a medical device, and not for use in the care of patients.
 """
-from .agent import Agent, check_decision, guard
-from .cards import load_card, tool_from_card
-from .llm import MedGemma, MockLLM, OpenAIServer, ScriptedLLM
+from .agent import Agent
+from .cards import tool_from_card
+from .display import result_card, result_text, show
+from .llm import MedGemma, MockLLM, OpenAIServer
 from .tool import ClassifierTool, MedicalTool, medical_tool
 
-__version__ = '0.1.0'
-__all__ = ['Agent', 'ClassifierTool', 'MedGemma', 'MedicalTool', 'MockLLM', 'OpenAIServer', 'ScriptedLLM', 'check_decision', 'guard',
-           'load_card', 'medical_tool', 'tool_from_card']
+__version__ = '0.2.0'
+__all__ = ['Agent', 'ClassifierTool', 'MedGemma', 'MedicalTool', 'MockLLM', 'OpenAIServer', 'medical_tool', 'result_card', 'result_text', 'show',
+           'tool_from_card']

@@ -44,9 +44,7 @@ Call the examination tools first, then call submit_decision once. For a final di
 A missed disease is worse than an unneeded reading: when in doubt, choose doctor_reads. Choose it also when the image is of poor quality, when it shows something the tools do not cover, or when what you see disagrees with the tool. Never invent a number."""
 
 
-# What the model is told after a turn without a call; the words of the runs the defaults rest on. MedGemma 2 now and then writes its
-# decision as text instead of calling submit_decision, and then reasons for the rest of its turns that it has handed in already. Telling
-# it outright that nothing was handed in changed nothing in the one case where that was tried, so these words stand.
+# What the model is told after a turn without a call. A decision written as text is no decision: only a call of submit_decision counts.
 NO_CALL = 'Use the tools. The case ends with a call of submit_decision.'
 
 
@@ -115,9 +113,8 @@ class Agent:
                         is no picture (a tensor that is already preprocessed, a table of features)
     require_validated   True: a case goes out only on limits set by `calibrate`; without them it is referred
     max_turns           turns the model has for its calls and its decision
-    hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call. (Our full
-                        runs were made that way; which of the two gives fewer malformed decisions is not measured.)
-    system              the instructions (the default ones are those our runs were made with)"""
+    hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call
+    system              the instructions"""
 
     def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, system=SYSTEM):
         self.llm, self.tools = llm, [tools] if isinstance(tools, MedicalTool) else list(tools)
@@ -157,6 +154,7 @@ class Agent:
             why                 the guard's reason
             validated           True if every finding stands under limits set by `calibrate`
             model               the model's own decision, or None if it handed in no valid one
+            findings            one entry per finding, in numbers: probability, interval, limits, the rule's verdict
             verdicts            the rule's verdict per finding, from the tools the model called
             tool_answers        what each tool told the model
             messages, raw       the conversation, and the model's turns word for word"""
@@ -201,7 +199,22 @@ class Agent:
         action, present, why = guard(decision, verdicts, self.validated, self.require_validated)
         absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
         return dict(case_id=case['id'], action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
-                    model=decision, verdicts=verdicts, tool_answers=answers, messages=messages, raw=raw)
+                    model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers, messages=messages, raw=raw)
+
+    def summary(self, answers, verdicts):
+        """One entry per finding of the tools that answered, in numbers (what a table or a result card needs):
+        finding, tool, probability, interval [low, high] or None, level (of the interval, in percent), verdict,
+        limits [absent up to, present from] or None, by ('interval' or 'probability'), validated."""
+        out = []
+        for tool in self.tools:
+            for f in (answers.get(tool.name) or {}).get('findings', []):
+                how = ((getattr(tool, 'limits', None) or {}).get('findings') or {}).get(f['finding'])
+                by = tool.by if how else None
+                key = next((k for k in f if k.startswith('interval_')), None)
+                out.append(dict(finding=f['finding'], tool=tool.name, probability=f['probability'], interval=f[key] if key else None,
+                                level=int(key.split('_')[1]) if key else None, verdict=verdicts.get(f['finding']),
+                                limits=list(how['limits'][by]) if how else None, by=by, validated=bool(how and tool.validated)))
+        return out
 
     def version(self):
         """a short name of everything a decision depends on besides the case: instructions, tools, limits, model settings"""
@@ -218,11 +231,11 @@ class Agent:
         stopped; a file made with other instructions, tools, limits or model settings is refused."""
         version, done = self.version(), {}
         if out and os.path.exists(out):
-            with open(out) as f:
+            with open(out, encoding='utf-8') as f:
                 done = {r['id']: r for r in map(json.loads, f)}
             if any(r['version'] != version for r in done.values()):
                 raise ValueError('%s was made with other instructions, tools, limits or model settings: move it away first' % out)
-        records, file = [], open(out, 'a') if out else None
+        records, file = [], open(out, 'a', encoding='utf-8') if out else None
         try:
             for case in cases:
                 case = self.case(case)

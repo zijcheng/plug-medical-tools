@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "medgemma-tools"
-version = "0.1.0"
-description = "Plug medical classifiers, deterministic or Bayesian, into MedGemma 2 as tools, with a validated rule for which cases may go out without a doctor."
+version = "0.2.0"
+description = "Plug custom medical models and classifiers into MedGemma agents with calibrated uncertainty and a safety deferral guard."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -14,17 +14,24 @@ authors = [{name = "zijcheng"}]
 keywords = ["MedGemma", "medical imaging", "tool calling", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
 dependencies = ["numpy>=1.22", "scipy>=1.8", "pyyaml>=5.4", "pillow>=9"]
 
 [project.optional-dependencies]
-# a torch network as a tool (CPU or GPU)
+# a torch network as a tool: on an NVIDIA card, the GPU of a Mac, or the CPU
 torch = ["torch>=2.0"]
 # MedGemma 2 itself, in this process. The versions are the ones the package was run with; older ones were not tried.
 medgemma = ["torch>=2.6", "transformers>=5.27", "accelerate>=1.0"]
 test = ["pytest>=7"]
+
+[project.urls]
+Repository = "https://github.com/zijcheng/plug-medical-tools"
+Notebook = "https://colab.research.google.com/github/zijcheng/plug-medical-tools/blob/main/notebooks/quickstart_colab.ipynb"
 
 [project.scripts]
 medgemma-tools = "medgemma_tools.cli:main"
@@ -36,5 +43,5 @@ where = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
 markers = [
-    "mutation: deliberately wrong versions of the code, each of which the tests must catch (two to three minutes; skip with -m 'not mutation')",
+    "mutation: deliberately wrong versions of the code, each of which the tests must catch (a few minutes; skip with -m \"not mutation\")",
 ]

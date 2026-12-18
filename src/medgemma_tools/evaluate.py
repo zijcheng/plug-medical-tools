@@ -58,7 +58,7 @@ def measure(verdict, y, person, draws=1000):
 
 
 def read(path):
-    with open(path) as f:
+    with open(path, encoding='utf-8') as f:
         return [json.loads(line) for line in f]
 
 
@@ -102,7 +102,7 @@ def show(rows, path=None):
         print('%-20s %-10s %-28s %6d  ' % (r['arm'], r['site'], r['finding'][:28], r['cases'])
               + '  '.join('%s %5.1f %% [%4.1f, %4.1f]' % (c, 100 * r[c], 100 * r[c + '_low'], 100 * r[c + '_high']) for c in COLUMNS), flush=True)
     if path and rows:
-        with open(path, 'w', newline='') as f:
+        with open(path, 'w', newline='', encoding='utf-8') as f:
             w = csv.DictWriter(f, list(rows[0]), lineterminator='\n')
             w.writeheader()
             w.writerows(rows)

@@ -3,66 +3,66 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXAMPLES = os.path.join(ROOT, 'examples')
+ROOT = Path(__file__).resolve().parent.parent
+EXAMPLES = ROOT / 'examples'
 
 
-def run(*command, **more):
-    env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''), OMP_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1')
-    done = subprocess.run([sys.executable] + list(command), capture_output=True, text=True, timeout=900, env=env, **more)
+def run(*command):
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'src') + os.pathsep + os.environ.get('PYTHONPATH', ''), OMP_NUM_THREADS='1', PYTHONDONTWRITEBYTECODE='1',
+               PYTHONIOENCODING='utf-8', MEDGEMMA_TOOLS_DEVICE='cpu')
+    done = subprocess.run([sys.executable] + [str(c) for c in command], capture_output=True, text=True, encoding='utf-8', timeout=900, env=env)
     assert done.returncode == 0, done.stdout + done.stderr
     return done.stdout
 
 
+def test_the_examples_are_the_three_the_readme_names():
+    assert sorted(p.name for p in EXAMPLES.iterdir() if p.name != '__pycache__') == ['01_quickstart.py', '02_pytorch_bayesian.py', '03_medgemma.py', 'card']
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    assert all('examples/' + name in readme for name in ('01_quickstart.py', '02_pytorch_bayesian.py', '03_medgemma.py', 'card/'))
+
+
 def test_quickstart():
-    out = run(os.path.join(EXAMPLES, '01_quickstart.py')).splitlines()
-    assert out[0].startswith('validated limits') and [line.split()[0] for line in out[2:]] == ['dark', 'grey', 'bright']
-    assert 'report' in out[2] and 'present' not in out[2] and 'refer' in out[3] and 'report present: pneumonia' in out[4]
+    # brightness 50, 128 and 210 of 255: a dark image is reported free of the finding, a grey one goes to a doctor, a bright one is reported with it
+    out = run(EXAMPLES / '01_quickstart.py').splitlines()
+    cases = [line for line in out if line.startswith('Case ')]
+    assert cases == ['Case dark: Reported: nothing found', 'Case grey: Referred to a doctor', 'Case bright: Reported: pneumonia']
+    assert out[1] == '  Model and validated rule agree.' and out[out.index(cases[1]) + 1] == '  The model refers.'
+    assert sum('Validated limits: absent if the probability stays at or below' in line for line in out) == 3
 
 
-def test_several_tools():
-    out = run(os.path.join(EXAMPLES, '04_multiple_tools.py'))
-    assert 'No Finding' not in out and out.count('limits by') == 4
-    lines = [line for line in out.splitlines() if '->' in line]
-    assert 'report present: Effusion' in lines[0] and 'report present: Atrial fibrillation' in lines[1] and 'refer' in lines[2]
-    assert 'Effusion present, Cardiomegaly refer, Pneumothorax absent, Atrial fibrillation absent' in out
-
-
-def test_pytorch_classifier():
+def test_a_bayesian_pytorch_network():
     pytest.importorskip('torch')
-    out = run(os.path.join(EXAMPLES, '02_pytorch_classifier.py')).splitlines()
-    assert out[0].startswith('deterministic') and 'by probability' in out[0] and out[1].startswith('MC dropout') and 'by interval' in out[1]
-    numbers = lambda line: [int(word) for word in line.replace(',', ' ').replace(';', ' ').split() if word.isdigit()]  # noqa: E731
-    (_, out_obedient, wrong_obedient, alone_obedient), (_, out_reckless, wrong_reckless, alone_reckless) = numbers(out[2]), numbers(out[3])
-    assert alone_reckless > 300 and alone_obedient < 40                 # by itself the reckless model calls every case with a spot free of it ...
-    assert wrong_reckless <= wrong_obedient and out_reckless < out_obedient             # ... and with the guard only what the rule lets out goes out
-
-
-def test_bayesian_continual_learning():
-    pytest.importorskip('torch')
-    out = run(os.path.join(EXAMPLES, '03_bayesian_continual_learning.py'))
-    assert 'after stage 2 (trained on A, then B) the limits of stage 1 are refused' in out and '"version": "stage 1"' in out and 'calibrate again' in out
-    assert 'limits set again, on validation cases of A and B' in out and "'interval_95'" in out and 'from a hospital the network was trained on: True' in out
+    out = run(EXAMPLES / '02_pytorch_bayesian.py')
+    lines = out.splitlines()
+    assert 'No Finding' not in out                                              # a label that is no finding is not reported
+    assert lines[0].startswith('nodule ') and lines[1].startswith('effusion ') and all('held against the 95 % interval' in line for line in lines[:2])
+    assert [line.split(':')[0] for line in lines if line.startswith('Case ')] == ['Case test-0', 'Case test-1', 'Case test-2']
+    assert sum(', 95 % interval ' in line for line in lines) == 6 and sum('    Validated limits: ' in line for line in lines) == 6      # two findings per case
+    # trained further, the network is another one: the limits of stage 1 are refused, then set again
+    assert lines[-2:] == ['stage 2: these limits were made from another network or other findings', 'stage 2: limits set again on the same validation cases']
 
 
 def test_a_card_on_the_command_line(tmp_path):
     pytest.importorskip('torch')
-    # the walk-through of examples/make_toy_cases.py, in a copy of the examples so that nothing is written into the repository
-    examples = tmp_path / 'examples'
-    shutil.copytree(EXAMPLES, examples, ignore=shutil.ignore_patterns('toy_cases', '__pycache__', '*.limits.json'))
-    card, cases = str(examples / 'cards' / 'spot_classifier.yaml'), examples / 'toy_cases'
-    assert 'validation.csv (600 cases)' in run(str(examples / 'make_toy_cases.py'))
-    out = run('-m', 'medgemma_tools.cli', 'calibrate', card, '--cases', str(cases / 'validation.csv'))
-    assert '600 validation cases (one per person), 20 passes per case' in out and (examples / 'cards' / 'spot_classifier.limits.json').exists()
-    out = run('-m', 'medgemma_tools.cli', 'run', '--tool', card, '--image', str(cases / 'images' / 'test_0.png'), '--llm', 'mock')
-    assert 'find_spot / spot: probability' in out and ('REPORT without a doctor' in out or 'REFER: a doctor reads' in out)
-    out = run('-m', 'medgemma_tools.cli', 'evaluate', '--tool', card, '--cases', str(cases / 'test.csv'), '--out', str(cases / 'results.jsonl'), '--llm', 'mock')
+    # the walk-through of examples/card/make_cases.py, in a copy of the examples so that nothing is written into the repository
+    card_folder = tmp_path / 'card'
+    shutil.copytree(EXAMPLES / 'card', card_folder, ignore=shutil.ignore_patterns('cases', '__pycache__', '*.limits.json'))
+    card, cases = card_folder / 'tool.yaml', card_folder / 'cases'
+    assert 'validation.csv (600 cases)' in run(card_folder / 'make_cases.py')
+    out = run('-m', 'medgemma_tools.cli', 'calibrate', card, '--cases', cases / 'validation.csv')
+    assert '600 validation cases (one per person), 20 passes per case' in out and (card_folder / 'tool.limits.json').exists()
+    out = run('-m', 'medgemma_tools.cli', 'run', '--tool', card, '--image', cases / 'images' / 'test_0.png', '--llm', 'mock')
+    assert out.startswith('Case case-0001: ') and '  spot: ' in out and ', 95 % interval ' in out and 'Validated limits: ' in out
+    out = run('-m', 'medgemma_tools.cli', 'evaluate', '--tool', card, '--cases', cases / 'test.csv', '--out', cases / 'results.jsonl', '--llm', 'mock')
     assert '200 cases:' in out and 'guarded' in out and (cases / 'results.csv').exists()
 
 
-def test_the_medgemma_example_is_at_least_sound_python():
-    # it needs a GPU and the model, so here it is only compiled; tests/real_model runs the model itself
-    compile(open(os.path.join(EXAMPLES, '05_medgemma2.py')).read(), '05_medgemma2.py', 'exec')
+def test_the_medgemma_example_is_sound_python_and_names_its_options():
+    # it needs the model, so here it is compiled and its options are read; tests/test_real_model.py runs the model itself
+    text = (EXAMPLES / '03_medgemma.py').read_text(encoding='utf-8')
+    compile(text, '03_medgemma.py', 'exec')
+    assert all(option in text for option in ("'--image'", "'--model'", "'--device'", "'--offline'")) and 'MedGemma(a.model, device=a.device, local_files_only=a.offline)' in text

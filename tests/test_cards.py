@@ -5,7 +5,8 @@ import textwrap
 import numpy as np
 import pytest
 
-from medgemma_tools import Agent, MockLLM, load_card, tool_from_card
+from medgemma_tools import Agent, MockLLM, tool_from_card
+from medgemma_tools.cards import load_card
 
 CARD = """
 name: classify_chest_radiograph
@@ -23,12 +24,12 @@ def write(tmp_path, card=CARD, loader=None, name='card.yaml', **keys):
     (tmp_path / (module + '.py')).write_text(textwrap.dedent(loader or """
         def load():
             return lambda image: [0.9, 0.04, 0.8]
-    """))
+    """), encoding='utf-8')
     text = (card + ''.join('%s: %s\n' % (k, json.dumps(v)) for k, v in keys.items())).replace('{module}', module)
     if name.endswith('.json'):
         import yaml
         text = json.dumps(yaml.safe_load(text))
-    (tmp_path / name).write_text(text)
+    (tmp_path / name).write_text(text, encoding='utf-8')
     return str(tmp_path / name)
 
 
@@ -52,28 +53,28 @@ def test_typing_errors_in_a_card_are_named(tmp_path):
 
 def test_paths_come_from_the_environment_and_an_unset_name_is_an_error(tmp_path, monkeypatch):
     (tmp_path / 'weights').mkdir()
-    (tmp_path / 'weights' / 'stage3.txt').write_text('0.7')
+    (tmp_path / 'weights' / 'stage3.txt').write_text('0.7', encoding='utf-8')
     loader = """
         def load(checkpoint, scale=1.0):
-            p = float(open(checkpoint).read()) * scale
+            p = float(open(checkpoint, encoding='utf-8').read()) * scale
             return lambda image: [0.0, p, p]
     """
     path = write(tmp_path, loader=loader, checkpoint='${MY_WEIGHTS}/stage3.txt', loader_args={'scale': 0.5})
     monkeypatch.delenv('MY_WEIGHTS', raising=False)
-    with pytest.raises(KeyError, match='export MY_WEIGHTS'):
+    with pytest.raises(KeyError, match='needs the environment variable MY_WEIGHTS'):
         tool_from_card(path)
     monkeypatch.setenv('MY_WEIGHTS', str(tmp_path / 'weights'))
     tool = tool_from_card(path)
-    assert tool.run({'id': '1', 'image': 0})[0]['findings'][0]['probability'] == 0.35 and '/' not in open(path).read().split('checkpoint')[1].split('$')[0]
+    assert tool.run({'id': '1', 'image': 0})[0]['findings'][0]['probability'] == 0.35 and '/' not in open(path, encoding='utf-8').read().split('checkpoint')[1].split('$')[0]
     assert set(tool.version) == {'checkpoint', 'samples'} and len(tool.version['checkpoint']) == 16
 
 
 def test_limits_do_not_outlive_the_weights_they_were_made_for(tmp_path):
     # continual learning: after the next stage the checkpoint holds other weights, and the limits of the old ones are refused
-    (tmp_path / 'weights.txt').write_text('0.7')
+    (tmp_path / 'weights.txt').write_text('0.7', encoding='utf-8')
     loader = """
         def load(checkpoint):
-            p = float(open(checkpoint).read())
+            p = float(open(checkpoint, encoding='utf-8').read())
             return lambda image: [0.0, image * p, image * p]
     """
     path = write(tmp_path, loader=loader, checkpoint='weights.txt', missed=0.05, false_alarm=0.05)
@@ -83,7 +84,7 @@ def test_limits_do_not_outlive_the_weights_they_were_made_for(tmp_path):
     tool.calibrate(np.stack([1 - p, p, p], 1), np.stack([1 - y, y, y], 1))
     tool.save_limits(tmp_path / 'card.limits.json')
     assert tool_from_card(path).validated                                                # found next to the card, and taken
-    (tmp_path / 'weights.txt').write_text('0.9')                                         # the network is trained further
+    (tmp_path / 'weights.txt').write_text('0.9', encoding='utf-8')                                         # the network is trained further
     with pytest.raises(ValueError, match='calibrate again'):
         tool_from_card(path)
     assert not tool_from_card(path, load_limits=False).validated                         # as `medgemma-tools calibrate` loads it

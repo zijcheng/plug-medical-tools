@@ -1,0 +1,27 @@
+# The offline tests on Linux, macOS and Windows.
+# Started by hand only (Actions > Tests > Run workflow, or `gh workflow run tests.yml`): on a private repository every
+# run uses the account's Actions minutes, and macOS and Windows count at a higher rate than Linux.
+name: Tests
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -e ".[test,torch]"
+      - run: python -m pytest -m "not mutation"
+      - if: matrix.os == 'ubuntu-latest'
+        run: python -m pytest -m mutation

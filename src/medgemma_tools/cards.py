@@ -22,8 +22,9 @@ The loader is called as loader(checkpoint, **loader_args) (without the checkpoin
 Further keys: input (the field of the case the tool reads, default image), mc_dropout, autocast (bf16 | fp16), device,
 by, trained_on, version, python_path (folders to import the loader from), notes (free text).
 
-Paths are taken from the card's folder unless they start at the root. The version of the network is, unless the card
-names one, the checksum of the checkpoint file: limits made from other weights are refused.
+Paths are taken from the card's folder unless they start at the root; write them with / on every system. The version
+of the network is, unless the card names one, the checksum of the checkpoint file: limits made from other weights are
+refused.
 
 A card names Python code that is imported and run. Load cards only from people you trust.
 """
@@ -33,6 +34,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 from .tool import ClassifierTool
 
@@ -52,15 +54,16 @@ def expand(value, path):
 
     def lookup(m):
         if m.group(1) not in os.environ:
-            raise KeyError('%s needs the environment variable %s: export %s=...' % (path, m.group(1), m.group(1)))
+            raise KeyError('%s needs the environment variable %s: set it to the place it stands for' % (path, m.group(1)))
         return os.environ[m.group(1)]
     return re.sub(r'\$\{(\w+)\}', lookup, value)
 
 
 def load_card(path):
     """the card as a dict, environment variables filled in; 'folder' and 'file' say where it came from"""
-    with open(path) as f:
-        if str(path).endswith('.json'):
+    path = Path(path).absolute()
+    with open(path, encoding='utf-8') as f:
+        if path.suffix.lower() == '.json':
             card = json.load(f)
         else:
             import yaml
@@ -71,19 +74,21 @@ def load_card(path):
     if unknown or missing:
         raise ValueError('%s: %s' % (path, '; '.join(filter(None, [unknown and 'unknown keys: ' + ', '.join(unknown), missing and 'missing: ' + ', '.join(missing)]))))
     card = expand(card, path)
-    card['folder'], card['file'] = os.path.dirname(os.path.abspath(path)), os.path.abspath(path)
+    card['folder'], card['file'] = str(path.parent), str(path)
     return card
 
 
 def within(card, path):
-    return path if os.path.isabs(path) else os.path.join(card['folder'], path)
+    """a path of the card as it stands on this system: from the card's folder unless it starts at the root"""
+    path = Path(path)
+    return str(path if path.is_absolute() else Path(card['folder']) / path)
 
 
 def resolve(name, card):
     """'module:function' -> the function; the card's folder and its python_path are searched first"""
     for folder in [within(card, p) for p in card.get('python_path') or []] + [card['folder']]:
-        if folder not in sys.path:
-            sys.path.insert(0, folder)
+        if str(folder) not in sys.path:
+            sys.path.insert(0, str(folder))
     module, _, function = name.partition(':')
     if not function:
         raise ValueError('%s: write module:function, got %r' % (card['file'], name))
@@ -100,7 +105,7 @@ def checksum(path):
 
 
 def limits_path(card):
-    return within(card, card['limits']) if card.get('limits') else os.path.splitext(card['file'])[0] + '.limits.json'
+    return within(card, card['limits']) if card.get('limits') else str(Path(card['file']).with_suffix('')) + '.limits.json'
 
 
 def tool_from_card(card, load_limits=True, **options):
@@ -125,12 +130,12 @@ def tool_from_card(card, load_limits=True, **options):
         predict = model if preprocess is None else (lambda x: model(preprocess(x)))
     else:
         raise ValueError('%s: the loader returned neither a network nor a function' % card['file'])
-    version = card.get('version') or (dict(checkpoint=checksum(checkpoint), samples=samples) if checkpoint and os.path.isfile(checkpoint) else None)
+    version = card.get('version') or (dict(checkpoint=checksum(checkpoint), samples=samples) if checkpoint and Path(checkpoint).is_file() else None)
     how = dict(exclude=card.get('exclude') or (), report=card.get('report'), modality=card.get('modality', 'image'), input=card.get('input', 'image'),
                by=card.get('by'), trained_on=card.get('trained_on'), version=version)
     tool = ClassifierTool(predict, card['name'], card['description'], card['labels'], **dict(how, **options))
     tool.card = card
-    if load_limits and os.path.exists(limits_path(card)):
+    if load_limits and Path(limits_path(card)).exists():
         limits = tool.load_limits(limits_path(card))
         allowed = {k: card[k] for k in ('missed', 'false_alarm') if k in card}
         if limits.get('validated') and any(limits['allowed'][k] != v for k, v in allowed.items()):

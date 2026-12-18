@@ -7,7 +7,8 @@
     medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
 
 --tool can be given several times: the model then has several tools for a case.
---llm medgemma (default, needs a GPU and the model), mock (no model: for trying the pipeline), server (--url of your own).
+--llm medgemma (default; runs on an NVIDIA card, the GPU of a Mac, or slowly on the CPU), mock (no model: for trying the
+pipeline), server (--url of your own).
 
 A file of cases (.csv), one line per case:
     image               path of the image, taken from the folder of the file
@@ -20,31 +21,33 @@ y [n, labels], optionally person [n].
 import argparse
 import csv
 import json
-import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
 from . import evaluate as E
 from .agent import Agent, as_image
 from .cards import limits_path, tool_from_card
+from .display import result_text
 
 
 def read_cases(path, tools=()):
     """the cases of a .csv file, one at a time: an image is opened when its case is asked for"""
     labels = [f for t in tools for f in getattr(t, 'labels', t.findings)]
-    folder = os.path.dirname(os.path.abspath(path))
-    with open(path, newline='') as f:
+    path = Path(path).absolute()
+    folder = path.parent
+    with open(path, newline='', encoding='utf-8-sig') as f:        # utf-8, with or without the mark a spreadsheet program puts first
         for n, row in enumerate(csv.DictReader(f)):
-            case = {'id': row.get('id') or '%s-%d' % (os.path.splitext(os.path.basename(path))[0], n)}
+            case = {'id': row.get('id') or '%s-%d' % (path.stem, n)}
             if row.get('image'):
-                case['image'] = as_image(os.path.join(folder, row['image']))
+                case['image'] = as_image(folder / row['image'])
             for key in ('person', 'site'):
                 if row.get(key):
                     case[key] = row[key]
             for key, value in row.items():
                 if key and key.startswith('input:') and value:
-                    case[key[len('input:'):]] = np.load(os.path.join(folder, value))
+                    case[key[len('input:'):]] = np.load(folder / value)
             if any(label in row for label in labels):
                 case['y'] = {label: (float(row[label]) if row.get(label) not in (None, '') else None) for label in labels}
             yield case
@@ -58,7 +61,7 @@ def make_llm(a):
         if not a.url:
             raise SystemExit('--llm server needs --url, e.g. http://localhost:8000/v1')
         return L.OpenAIServer(a.url, a.model)
-    return L.MedGemma(a.model, image_tokens=a.image_tokens, sample=a.sample, local_files_only=a.offline)
+    return L.MedGemma(a.model, image_tokens=a.image_tokens, sample=a.sample, device=a.device, local_files_only=a.offline)
 
 
 def make_agent(a):
@@ -74,25 +77,15 @@ def run(a):
                 m['content'] = [c if c['type'] == 'text' else {'type': 'image'} for c in m['content']]
         print(json.dumps(result, indent=1))
         return
-    print('case %s: %s' % (result['case_id'], 'REPORT without a doctor' if result['action'] == 'report' else 'REFER: a doctor reads'))
-    print('why: %s%s' % (result['why'], '' if result['validated'] else '   [not every finding has validated limits]'))
-    if result['action'] == 'report':
-        print('present: %s' % (', '.join(result['findings_present']) or 'none'))
-        print('absent:  %s' % (', '.join(result['findings_absent']) or 'none'))
-    for name, answer in result['tool_answers'].items():
-        for f in answer.get('findings', []):
-            interval = '  interval %s' % f[next(k for k in f if k.startswith('interval_'))] if any(k.startswith('interval_') for k in f) else ''
-            print('  %s / %s: probability %.3f%s  rule: %s' % (name, f['finding'], f['probability'], interval, result['verdicts'].get(f['finding']) or 'no limits'))
-    if result['model']:
-        print("the model's reason: %s" % result['model']['reason'])
+    print(result_text(result))
 
 
 def calibrate(a):
     tool = tool_from_card(a.card, load_limits=False)             # limits of an earlier version of the network would be refused, and are about to be replaced
     card = tool.card
     if a.data:
-        z = np.load(a.data)
-        p, y, people = z['p'], z['y'], z['person'] if 'person' in z.files else None
+        with np.load(a.data) as z:                               # closed again at once: an open file cannot be replaced on Windows
+            p, y, people = z['p'], z['y'], z['person'] if 'person' in z.files else None
     else:
         p, y, people = [], [], []
         for case in read_cases(a.cases, [tool]):                 # one case at a time: the images are not all held at once
@@ -125,7 +118,7 @@ def evaluate(a):
 
 def report(records, path=None):
     rows = E.score(records)
-    E.show(rows, path and os.path.splitext(path)[0] + '.csv')
+    E.show(rows, path and Path(path).with_suffix('.csv'))
     if not rows:
         print('no truth given for the cases: nothing to score')
     print('\n'.join(E.summary(records)))
@@ -142,6 +135,7 @@ def main(argv=None):
         p.add_argument('--url', default='', help='with --llm server: the address of an OpenAI-style server of your own, up to /v1')
         p.add_argument('--image-tokens', type=int, default=1120, help='tokens per image; 1120 is what MedGemma 2 uses for a single image')
         p.add_argument('--sample', action='store_true', help='draw the words with the settings of the model card instead of taking the most likely one')
+        p.add_argument('--device', help='where MedGemma runs: cuda, mps or cpu (default: the best this machine has)')
         p.add_argument('--offline', action='store_true', help='load the model from the local copy only; nothing is fetched')
         p.add_argument('--blind', action='store_true', help='the model does not see the image, only the tools')
         p.add_argument('--hide-limits', action='store_true', help='the tools do not tell the model their limits and verdicts (the guard still uses them)')
@@ -181,6 +175,9 @@ def main(argv=None):
     p.set_defaults(do=lambda a: print('\n'.join(E.compare(E.read(a.first), E.read(a.second)))))
 
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):                      # a name the console cannot show is written in escaped form, not an error
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='backslashreplace')
     a.do(a)
 
 

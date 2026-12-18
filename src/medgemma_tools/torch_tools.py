@@ -5,9 +5,12 @@
     GaussianWeights(model, std)        every pass draws the weights from N(trained value, std^2): VCL, IVON, Laplace, SWAG's diagonal
     enable_dropout(model)              Monte Carlo dropout: dropout stays on while everything else is in eval mode
     image_preprocess(size)             a plain resize-and-normalise, for when the network has no preprocessing of its own
+Networks run on the best device the machine has (devices.py): an NVIDIA card, the GPU of a Mac, or the CPU.
 torch is imported when these are used, so the rest of the package runs without it.
 """
 import numpy as np
+
+from .devices import autocast_for, pick_device
 
 
 def activation_of(name):
@@ -19,15 +22,6 @@ def activation_of(name):
     if name == 'softmax':
         return lambda z: torch.softmax(z, -1)
     raise ValueError("activation: 'sigmoid' (independent findings), 'softmax' (one class per case) or 'none' (the network returns probabilities), got %r" % (name,))
-
-
-def autocast_of(autocast, device):
-    """None; a function that opens the context; or 'bf16' / 'fp16' for mixed precision on `device`"""
-    import torch
-    if autocast is None or callable(autocast):
-        return autocast
-    dtype = {'bf16': torch.bfloat16, 'fp16': torch.float16}[autocast]
-    return lambda: torch.autocast(device_type=torch.device(device).type, dtype=dtype)
 
 
 def mc_passes(model, x, samples=1, autocast=None, activation='sigmoid'):
@@ -126,16 +120,17 @@ class TorchPredictor:
     preprocess    function: the case's input (the image) -> tensor of ONE case, without the batch dimension.
                   Without it the input must be such a tensor (or array) already.
     mc_dropout    True: Monte Carlo dropout
-    autocast      mixed precision: 'bf16', 'fp16', or a function that opens the context (opened anew for every pass)
-    device        default: the GPU if there is one"""
+    autocast      mixed precision: 'bf16', 'fp16', or a function that opens the context (opened anew for every pass).
+                  Where the device has none in that format, the network runs in full precision.
+    device        'cuda', 'mps', 'cpu'; default: the best this machine has"""
 
     def __init__(self, model, samples=1, activation='sigmoid', preprocess=None, mc_dropout=False, autocast=None, device=None):
         import torch
         self.torch = torch
         self.models = list(model) if isinstance(model, (list, tuple)) else [model]
-        self.device = torch.device(device or ('cuda' if torch.cuda.is_available() else 'cpu'))
+        self.device = pick_device(device)
         self.samples, self.activation, self.preprocess = samples, activation, preprocess
-        self.autocast = autocast_of(autocast, self.device)
+        self.autocast = autocast_for(autocast, self.device)
         activation_of(activation)
         for m in self.models:
             m.to(self.device).eval()
@@ -146,3 +141,11 @@ class TorchPredictor:
         x = self.preprocess(x) if self.preprocess else x
         x = (x if isinstance(x, self.torch.Tensor) else self.torch.as_tensor(np.asarray(x))).float()[None].to(self.device)
         return np.concatenate([mc_passes(m, x, self.samples, self.autocast, self.activation)[:, 0] for m in self.models])
+
+    def batch(self, x, size=256):
+        """[passes, n, labels] for n cases that are prepared already (a tensor [n, ...]), a few at a time on the tool's
+        device: what `calibrate` takes for thousands of validation cases"""
+        x = x if isinstance(x, self.torch.Tensor) else self.torch.as_tensor(np.asarray(x))
+        parts = [np.concatenate([mc_passes(m, x[i:i + size].float().to(self.device), self.samples, self.autocast, self.activation) for m in self.models])
+                 for i in range(0, len(x), size)]
+        return np.concatenate(parts, 1)

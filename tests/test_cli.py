@@ -27,7 +27,7 @@ def project(tmp_path):
 
         def load(spread):
             return lambda image: [[np.asarray(image).mean() / 255 - spread], [np.asarray(image).mean() / 255 + spread]]
-    """))
+    """), encoding='utf-8')
     (tmp_path / 'card.yaml').write_text(textwrap.dedent("""
         name: classify_lesion
         description: Reads one photograph of the skin.
@@ -38,11 +38,11 @@ def project(tmp_path):
         samples: 2
         missed: 0.05
         false_alarm: 0.05
-    """ % module))
+    """ % module), encoding='utf-8')
     (tmp_path / 'images').mkdir()
 
     def cases(name, rows):
-        with open(tmp_path / name, 'w', newline='') as f:
+        with open(tmp_path / name, 'w', newline='', encoding='utf-8') as f:
             w = csv.writer(f)
             w.writerow(['id', 'image', 'person', 'site', 'lesion'])
             for i, (brightness, y) in enumerate(rows):
@@ -58,7 +58,7 @@ def project(tmp_path):
 def test_calibrate_run_evaluate_score_compare(project, capsys):
     folder = project['folder']
     main(['calibrate', project['card'], '--cases', project['validation']])
-    limits = json.load(open(folder / 'card.limits.json'))
+    limits = json.loads((folder / 'card.limits.json').read_text(encoding='utf-8'))
     assert limits['findings']['lesion']['limits'] == {'interval': [0.258, 0.739], 'probability': [0.242, 0.745]}
     assert limits['cases'] == 168 and limits['samples'] == 2 and limits['validated']
     out = capsys.readouterr().out
@@ -68,8 +68,9 @@ def test_calibrate_run_evaluate_score_compare(project, capsys):
     # one case: a bright image is ruled in; one of middle brightness goes to a doctor
     main(['run', '--tool', project['card'], '--llm', 'mock', '--image', str(folder / 'images' / 'test_5.png'), '--case-id', 'bright'])
     out = capsys.readouterr().out
-    assert 'case bright: REPORT without a doctor' in out and 'present: lesion' in out and 'model and validated rule agree' in out
-    assert 'classify_lesion / lesion: probability 0.983  interval [0.97' in out and 'rule: present' in out
+    assert 'Case bright: Reported: lesion' in out and 'Model and validated rule agree.' in out
+    assert 'lesion: Present. Probability 0.983, 95 % interval 0.97' in out
+    assert 'Validated limits: absent if the interval stays at or below 0.258, present at or above 0.739.' in out
     main(['run', '--tool', project['card'], '--llm', 'mock', '--image', str(folder / 'images' / 'test_3.png'), '--json'])
     result = json.loads(capsys.readouterr().out)
     assert (result['action'], result['why'], result['verdicts']) == ('refer', 'the model refers', {'lesion': 'refer'})
@@ -81,7 +82,7 @@ def test_calibrate_run_evaluate_score_compare(project, capsys):
     main(['evaluate', '--tool', project['card'], '--llm', 'mock', '--cases', project['test'], '--out', results])
     out = capsys.readouterr().out
     assert '8 cases: 6 reported without a doctor, 2 referred' in out and 'the model decides otherwise than the rule in 0 of 8 cases' in out
-    rows = {(r['arm'], r['site']): r for r in csv.DictReader(open(folder / 'results.csv'))}
+    rows = {(r['arm'], r['site']): r for r in csv.DictReader((folder / 'results.csv').read_text(encoding='utf-8').splitlines())}
     guarded = rows['guarded', 'all']
     assert (guarded['cases'], guarded['ill']) == ('8', '4') and [float(guarded[c]) for c in ('automatic', 'missed', 'false_alarm')] == [6 / 8, 1 / 4, 1 / 4]
     # the network alone at 0.5: the middle brightness is mapped to 0.587, so both middle cases are called present; 2 of the 4 without the finding
@@ -108,7 +109,7 @@ def test_calibrate_from_probabilities_worked_out_before(project, capsys):
     y = np.concatenate([np.repeat([1, 0], [17, 53]), np.repeat([1, 0], [73, 25])])
     np.savez(folder / 'validation.npz', p=np.stack([p - 0.01, p + 0.01])[:, :, None], y=y[:, None])
     main(['calibrate', project['card'], '--data', str(folder / 'validation.npz'), '--out', str(folder / 'other.json'), '--missed', '0.3'])
-    limits = json.load(open(folder / 'other.json'))
+    limits = json.loads((folder / 'other.json').read_text(encoding='utf-8'))
     # with 30 % allowed the 17 of 90 below 0.243 may be missed (their upper bound is 28.5 %): ruling out is open up to the end of its grid
     assert limits['findings']['lesion']['limits']['probability'] == [0.499, 0.745] and limits['allowed']['missed'] == 0.3
     assert 'missed 0.3' in capsys.readouterr().out
@@ -118,19 +119,19 @@ def test_calibrate_replaces_limits_of_older_weights(project, capsys):
     # limits of an earlier version lie next to the card: `run` refuses them, `calibrate` replaces them
     folder = project['folder']
     main(['calibrate', project['card'], '--cases', project['validation']])
-    limits = json.load(open(folder / 'card.limits.json'))
+    limits = json.loads((folder / 'card.limits.json').read_text(encoding='utf-8'))
     limits['made_from']['version'] = 'weights of the stage before'
-    json.dump(limits, open(folder / 'card.limits.json', 'w'))
+    (folder / 'card.limits.json').write_text(json.dumps(limits), encoding='utf-8')
     with pytest.raises(ValueError, match='calibrate again'):
         main(['run', '--tool', project['card'], '--llm', 'mock', '--image', str(folder / 'images' / 'test_5.png')])
     main(['calibrate', project['card'], '--cases', project['validation']])
     main(['run', '--tool', project['card'], '--llm', 'mock', '--image', str(folder / 'images' / 'test_5.png')])
-    assert 'REPORT without a doctor' in capsys.readouterr().out
+    assert 'Reported: lesion' in capsys.readouterr().out
 
 
 def test_cases_need_their_labels_for_calibrate(project):
-    rows = list(csv.reader(open(project['validation'])))
-    with open(project['folder'] / 'unlabelled.csv', 'w', newline='') as f:
+    rows = list(csv.reader(open(project['validation'], newline='', encoding='utf-8').read().splitlines()))
+    with open(project['folder'] / 'unlabelled.csv', 'w', newline='', encoding='utf-8') as f:
         csv.writer(f).writerows([r[:4] for r in rows])
     with pytest.raises(SystemExit, match='no columns for the labels: lesion'):
         main(['calibrate', project['card'], '--cases', str(project['folder'] / 'unlabelled.csv')])

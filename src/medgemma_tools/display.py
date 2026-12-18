@@ -1,0 +1,194 @@
+"""A result as a card: the case, what each tool measured with its uncertainty, and the decision.
+
+    from medgemma_tools import show
+    show(agent.run(image), image=image)        in a notebook: draws the card; in a terminal: prints it as text
+
+    result_card(result)                        the card as HTML, to put on a page of your own
+    result_text(result)                        the same in plain text
+
+The card needs nothing but the standard library: no fonts, scripts or images are loaded from anywhere. It follows the
+system's light or dark appearance (theme='light' or 'dark' fixes one, for a page that does not follow the system), keeps
+every text at a contrast of 4.5 to 1 or more, and says in words whatever it shows in colour.
+"""
+import base64
+import html
+import io
+import sys
+
+# One set of colours per appearance. Text colours are held to 4.5:1 on the card (tests/test_display.py computes it).
+THEMES = {
+    'light': {'bg': '#ffffff', 'label': '#000000', 'label2': 'rgba(60, 60, 67, 0.73)', 'separator': 'rgba(60, 60, 67, 0.29)',
+              'track': 'rgba(120, 120, 128, 0.16)', 'zone': 'rgba(120, 120, 128, 0.36)', 'accent': '#007aff',
+              'go': '#248a3d', 'stop': '#c93400'},
+    'dark': {'bg': '#1c1c1e', 'label': '#ffffff', 'label2': 'rgba(235, 235, 245, 0.6)', 'separator': 'rgba(84, 84, 88, 0.6)',
+             'track': 'rgba(120, 120, 128, 0.32)', 'zone': 'rgba(120, 120, 128, 0.6)', 'accent': '#0a84ff',
+             'go': '#30d158', 'stop': '#ff9f0a'},
+}
+FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+
+WORDS = {'present': 'Present', 'absent': 'Absent', 'refer': 'A doctor reads', None: 'No limits'}
+
+
+def variables(theme):
+    return ' '.join('--mgt-%s: %s;' % (name, value) for name, value in THEMES[theme].items())
+
+
+STYLE = """
+.mgt-card { %(light)s
+  box-sizing: border-box; max-width: 27.5rem; margin: 0.5rem 0; padding: 1rem; border-radius: 14px;
+  border: 1px solid var(--mgt-separator); background: var(--mgt-bg); color: var(--mgt-label);
+  font-family: %(font)s; font-size: 1.0625rem; line-height: 1.375rem; font-variant-numeric: tabular-nums; text-align: left; }
+@media (prefers-color-scheme: dark) { .mgt-card:not([data-theme="light"]) { %(dark)s } }
+.mgt-card[data-theme="dark"] { %(dark)s }
+.mgt-card * { box-sizing: border-box; margin: 0; padding: 0; }
+.mgt-head { display: flex; gap: 0.75rem; align-items: center; }
+.mgt-thumb { width: 3.5rem; height: 3.5rem; border-radius: 10px; object-fit: cover; flex: none; border: 1px solid var(--mgt-separator); }
+.mgt-case { font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
+.mgt-status { display: flex; gap: 0.5rem; align-items: center; font-size: 1.25rem; line-height: 1.5625rem; font-weight: 600; }
+.mgt-status svg { width: 1.25rem; height: 1.25rem; flex: none; }
+.mgt-go { color: var(--mgt-go); } .mgt-stop { color: var(--mgt-stop); }
+.mgt-status span { color: var(--mgt-label); }
+.mgt-why { font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
+.mgt-finding { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--mgt-separator); }
+.mgt-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; }
+.mgt-name { font-weight: 600; overflow-wrap: anywhere; }
+.mgt-verdict { font-size: 0.9375rem; line-height: 1.25rem; color: var(--mgt-label2); white-space: nowrap; }
+.mgt-p { font-size: 1.375rem; line-height: 1.75rem; font-weight: 600; }
+.mgt-note { font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
+.mgt-track { position: relative; height: 6px; margin: 0.5rem 0 0.375rem; border-radius: 3px; background: var(--mgt-track); }
+.mgt-zone, .mgt-band { position: absolute; top: 0; height: 6px; }
+.mgt-zone { background: var(--mgt-zone); }
+.mgt-zone:first-child { border-radius: 3px 0 0 3px; } .mgt-zone.mgt-right { border-radius: 0 3px 3px 0; }
+.mgt-band { min-width: 2px; border-radius: 3px; background: var(--mgt-accent); }
+.mgt-dot { position: absolute; top: -4px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%%;
+  background: var(--mgt-accent); border: 2px solid var(--mgt-bg); }
+.mgt-foot { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--mgt-separator);
+  font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
+.mgt-foot p + p { margin-top: 0.375rem; }
+@media (prefers-contrast: more) { .mgt-card { --mgt-label2: var(--mgt-label); --mgt-separator: var(--mgt-label); } }
+""" % {'light': variables('light'), 'dark': variables('dark'), 'font': FONT}
+
+ICONS = {       # drawn here, not taken from an icon set: a tick in a circle, an arrow in a circle
+    'report': '<svg class="mgt-go" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="currentColor"/>'
+              '<path d="M5.6 10.4l3 3 5.8-6.4" fill="none" stroke="var(--mgt-bg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    'refer': '<svg class="mgt-stop" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="currentColor"/>'
+             '<path d="M5.5 10h8.4M10.6 6.4l3.6 3.6-3.6 3.6" fill="none" stroke="var(--mgt-bg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+}
+
+
+def headline(result):
+    if result['action'] != 'report':
+        return 'Referred to a doctor'
+    present = result.get('findings_present') or []
+    return 'Reported: %s' % ', '.join(present) if present else 'Reported: nothing found'
+
+
+def sentence(text):
+    text = str(text).strip()
+    return text[:1].upper() + text[1:] + ('' if text.endswith(('.', '!', '?')) else '.') if text else ''
+
+
+def limits_note(f):
+    """the limits of a finding in words, or what stands in their place"""
+    if not f.get('limits'):
+        return 'No limits: nothing checks the model on this finding.'
+    t_out, t_in = f['limits']
+    what = 'interval' if f.get('by') == 'interval' else 'probability'
+    parts = ['absent if the %s stays at or below %.3f' % (what, t_out) if t_out is not None else 'never absent without a doctor',
+             'present at or above %.3f' % t_in if t_in is not None else 'never present without a doctor']
+    return sentence('%s: %s, %s' % ('Validated limits' if f.get('validated') else 'Limits set by hand, not validated', parts[0], parts[1]))
+
+
+def measured(f):
+    if f.get('interval'):
+        return '%d %% interval %.3f to %.3f' % (f.get('level') or 95, f['interval'][0], f['interval'][1])
+    return 'One pass: no interval'
+
+
+def result_text(result):
+    """the card in plain text, for a terminal"""
+    lines = ['Case %s: %s' % (result.get('case_id', ''), headline(result)), '  %s' % sentence(result.get('why', ''))]
+    for f in result['findings']:
+        lines.append('  %s: %s. Probability %.3f, %s.' % (f['finding'], WORDS.get(f.get('verdict'), 'No limits'), f['probability'],
+                                                      measured(f)[0].lower() + measured(f)[1:]))
+        lines.append('    %s' % limits_note(f))
+    if result.get('model') and result['model'].get('reason'):
+        lines.append('  The model: %s' % result['model']['reason'])
+    return '\n'.join(lines)
+
+
+def percent(value):
+    return '%.1f%%' % (100 * min(1.0, max(0.0, float(value))))
+
+
+def track(f):
+    """the scale from 0 to 1: where the rule decides by itself (the two darker ends), the interval (the band), the probability (the dot)"""
+    parts = []
+    if f.get('limits'):
+        t_out, t_in = f['limits']
+        if t_out is not None:
+            parts.append('<div class="mgt-zone" style="left: 0; width: %s"></div>' % percent(t_out))
+        if t_in is not None:
+            parts.append('<div class="mgt-zone mgt-right" style="left: %s; right: 0"></div>' % percent(t_in))
+    if f.get('interval'):
+        low, high = f['interval']
+        parts.append('<div class="mgt-band" style="left: %s; width: %s"></div>' % (percent(low), percent(max(0.0, high - low))))
+    parts.append('<div class="mgt-dot" style="left: %s"></div>' % percent(f['probability']))
+    said = 'Probability %.3f, %s. %s' % (f['probability'], measured(f)[0].lower() + measured(f)[1:], limits_note(f))
+    return '<div class="mgt-track" role="img" aria-label="%s">%s</div>' % (html.escape(said, quote=True), ''.join(parts))
+
+
+def thumbnail(image, size=112):
+    """a small copy of the case's image, written into the card itself (nothing is uploaded or linked)"""
+    from .agent import as_image
+    picture = as_image(image).convert('RGB')
+    picture.thumbnail((size, size))
+    buffer = io.BytesIO()
+    picture.save(buffer, 'PNG')
+    return '<img class="mgt-thumb" alt="The image of the case" src="data:image/png;base64,%s">' % base64.b64encode(buffer.getvalue()).decode('ascii')
+
+
+def result_card(result, image=None, title=None, theme='auto'):
+    """The result of Agent.run as a card in HTML (a text; put it on a page, or let `show` draw it in a notebook).
+
+    image    the case's image, for a small copy beside the decision (a path, a PIL image, an array of 8-bit pixels)
+    title    what stands above the decision; default 'Case <id>'
+    theme    'auto': light or dark as the system is; 'light' or 'dark': that one"""
+    if theme not in ('auto', 'light', 'dark'):
+        raise ValueError("theme: 'auto', 'light' or 'dark', got %r" % (theme,))
+    e, action = html.escape, 'report' if result['action'] == 'report' else 'refer'
+    head = '<div class="mgt-head">%s<div><div class="mgt-case">%s</div><div class="mgt-status">%s<span>%s</span></div><div class="mgt-why">%s</div></div></div>' % (
+        thumbnail(image) if image is not None else '', e(title or 'Case %s' % result.get('case_id', '')), ICONS[action], e(headline(result)),
+        e(sentence(result.get('why', ''))))
+    findings = []
+    for f in result['findings']:
+        findings.append(
+            '<div class="mgt-finding"><div class="mgt-row"><div class="mgt-name">%s</div><div class="mgt-verdict">%s</div></div>'
+            '<div class="mgt-row"><div class="mgt-p">%.3f</div><div class="mgt-note">%s</div></div>%s<div class="mgt-note">%s</div></div>' % (
+                e(f['finding']), e(WORDS.get(f.get('verdict'), 'No limits')), f['probability'], e(measured(f)), track(f), e(limits_note(f))))
+    foot = []
+    if result.get('model') and result['model'].get('reason'):
+        foot.append('<p>The model: %s</p>' % e(result['model']['reason']))
+    foot.append('<p>Research software. Not a medical device.</p>')
+    label = '%s. %s' % (title or 'Case %s' % result.get('case_id', ''), headline(result))
+    return '<style>%s</style><div class="mgt-card" role="group" aria-label="%s"%s>%s%s<div class="mgt-foot">%s</div></div>' % (
+        STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, ''.join(findings), ''.join(foot))
+
+
+def show(result, image=None, title=None, theme='auto'):
+    """Draws the card where there is a notebook to draw it in (Jupyter, Colab); prints it as text anywhere else."""
+    try:
+        from IPython import get_ipython
+        from IPython.display import HTML, display
+        notebook = get_ipython() is not None and get_ipython().__class__.__name__ != 'TerminalInteractiveShell'
+    except ImportError:
+        notebook = False
+    if notebook:
+        display(HTML(result_card(result, image, title, theme)))
+        return
+    text = result_text(result)
+    try:
+        print(text)
+    except UnicodeEncodeError:                       # a console that cannot show a letter of a name gets it in escaped form
+        encoding = getattr(sys.stdout, 'encoding', None) or 'ascii'
+        print(text.encode(encoding, 'backslashreplace').decode(encoding))

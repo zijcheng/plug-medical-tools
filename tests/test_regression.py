@@ -12,7 +12,7 @@ from medgemma_tools import Agent, ClassifierTool, MockLLM, agent as A
 
 def test_the_instructions_are_the_ones_the_runs_were_made_with():
     # The system prompt and the decision form are part of the method: other words give other behaviour (asked whether to "refer", a model
-    # referred every clearly ill patient). Our runs with MedGemma 2 used exactly these. Change them on purpose, run the model again, then
+    # referred every clearly ill patient). The package was tested with MedGemma 2 on exactly these. Change them on purpose, run the model again, then
     # put the new value here.
     digest = hashlib.sha256((A.SYSTEM + json.dumps(A.DECISION, sort_keys=True)).encode()).hexdigest()
     assert digest == PINNED, digest

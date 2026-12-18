@@ -60,9 +60,10 @@ def test_the_image_reaches_the_model_at_the_size_asked_for(allowed, expected):
 
 
 def test_the_model_itself_calls_a_tool_and_hands_in_a_decision():
-    torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available():
-        pytest.skip('needs a GPU')
+    pytest.importorskip('torch')
+    from medgemma_tools.devices import pick_device
+    if pick_device().type == 'cpu':
+        pytest.skip('needs a GPU: an NVIDIA card or the GPU of a Mac')
 
     @medical_tool(name='classify_pneumonia', description='Reads one chest radiograph and returns the probability of pneumonia, with its uncertainty.',
                   modality='chest radiograph', labels=['pneumonia'])

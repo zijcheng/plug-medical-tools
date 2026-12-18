@@ -2,7 +2,7 @@
 a test that still passes on the wrong version protects nothing.
 
 Every wrong version is the package with one piece of text changed, in a copy; the test file named with it is run on the
-copy. Two to three minutes in all:   pytest -m mutation      (or leave them out:   pytest -m "not mutation")
+copy. A few minutes in all:   pytest -m mutation      (or leave them out:   pytest -m "not mutation")
 """
 import os
 import shutil
@@ -12,6 +12,8 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+ASCII_SYSTEM = 'test_platform.py::test_text_files_are_utf8_whatever_the_systems_own_encoding'
 
 ONE_CONTEXT = ("""        for _ in range(samples):
             if autocast is None:
@@ -71,30 +73,53 @@ MUTANTS = [
     ('evaluate.py', "sorted(other) != sorted(c['id'] for c in a)", 'False', 'test_evaluate.py', 'runs on other cases are compared'),
     ('evaluate.py', "rule[finding] if all(v in ('absent', 'present') for v in rule.values()) else 'refer'", "rule[finding] or 'refer'", 'test_evaluate.py', 'a case counted as reported though another finding is referred'),
     ('cards.py', 'dict(checkpoint=checksum(checkpoint), samples=samples)', "dict(checkpoint='x', samples=samples)", 'test_cards.py', 'limits outlive the weights they were made for'),
+    # every machine: device, number format, mixed precision
+    ('devices.py', "    if mps_available():\n        return torch.device('mps')\n", '', 'test_devices.py', "a Mac's GPU is never used"),
+    ('devices.py', "    if str(wanted) != 'auto':\n        return torch.device(wanted)\n", '', 'test_devices.py', 'the device asked for is ignored'),
+    ('devices.py', "            return torch.bfloat16\n        warnings.warn('this Mac", "            return torch.float16\n        warnings.warn('this Mac", 'test_devices.py', 'float16 on a Mac'),
+    ('devices.py', '        usable = not said\n', '        usable = True\n', 'test_devices.py', 'mixed precision is taken for working where torch switched it off'),
+    ('llm.py', "if self.device.type == 'cuda' and self.device.index is None:", 'if True:', 'test_devices.py', 'a device map for NVIDIA cards on every machine'),
+    ('llm.py', '                self.model = self.model.to(self.device)', '                pass', 'test_devices.py', 'the model is never moved to the device'),
+    ('torch_tools.py', 'self.autocast = autocast_for(autocast, self.device)', "self.autocast = autocast_for(autocast, 'cuda')", 'test_devices.py', 'mixed precision of an NVIDIA card on every device'),
+    # every system: text files are UTF-8 whatever the system's own encoding. Run against the test that makes a process whose own encoding is ASCII.
+    ('cards.py', "    with open(path, encoding='utf-8') as f:", '    with open(path) as f:', ASCII_SYSTEM, "a card read in the system's own encoding"),
+    ('cli.py', "    with open(path, newline='', encoding='utf-8-sig') as f:", "    with open(path, newline='') as f:", ASCII_SYSTEM, "a table of cases read in the system's own encoding"),
+    ('evaluate.py', "        with open(path, 'w', newline='', encoding='utf-8') as f:", "        with open(path, 'w', newline='') as f:", ASCII_SYSTEM, "the scores written in the system's own encoding"),
+    ('tool.py', "        with open(path, encoding='utf-8') as f:", '        with open(path) as f:', ASCII_SYSTEM, "limits read in the system's own encoding"),
+    ('cli.py', "            stream.reconfigure(errors='backslashreplace')", '            pass', ASCII_SYSTEM, 'a name the console cannot show stops the command'),
+    # the result card
+    ('display.py', "e(f['finding']), e(WORDS.get(f.get('verdict'), 'No limits')), f['probability']", "f['finding'], e(WORDS.get(f.get('verdict'), 'No limits')), f['probability']", 'test_display.py', 'a name is written into the page as it comes'),
+    ('display.py', "<p>The model: %s</p>' % e(result['model']['reason'])", "<p>The model: %s</p>' % result['model']['reason']", 'test_display.py', "the model's words are written into the page as they come"),
+    ('display.py', "'light': {'bg': '#ffffff', 'label': '#000000', 'label2': 'rgba(60, 60, 67, 0.73)'", "'light': {'bg': '#ffffff', 'label': '#000000', 'label2': 'rgba(60, 60, 67, 0.5)'", 'test_display.py', 'secondary text too faint to read'),
+    ('display.py', "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(f['probability']))", "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(1 - f['probability']))", 'test_display.py', 'the probability drawn at the wrong end'),
+    ('agent.py', "limits=list(how['limits'][by]) if how else None", "limits=None", 'test_display.py', 'the card shows no limits though the tool has them'),
+    ('display.py', "    except UnicodeEncodeError:", "    except ZeroDivisionError:", 'test_display.py', 'a name the console cannot show stops the printing of a result'),
 ]
 
 
 def copy_with(tmp_path, file=None, old=None, new=None):
-    shutil.copytree(os.path.join(ROOT, 'src'), tmp_path / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.egg-info'))
-    shutil.copytree(os.path.join(ROOT, 'tests'), tmp_path / 'tests', ignore=shutil.ignore_patterns('__pycache__'))
+    for folder in ('src', 'tests', 'examples', 'notebooks'):         # the package, its tests, and what the tests read
+        shutil.copytree(os.path.join(ROOT, folder), tmp_path / folder, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'cases', '.ipynb_checkpoints'))
+    for name in ('README.md', 'pyproject.toml'):
+        shutil.copy(os.path.join(ROOT, name), tmp_path / name)
     if file:
         path = tmp_path / 'src' / 'medgemma_tools' / file
-        text = path.read_text()
+        text = path.read_text(encoding='utf-8')
         assert text.count(old) == 1, 'the text to change is not there (once): %s' % old
-        path.write_text(text.replace(old, new))
+        path.write_text(text.replace(old, new), encoding='utf-8')
 
 
 def suite_passes(tmp_path, test_file):
     env = dict(os.environ, PYTHONPATH=str(tmp_path / 'src'), PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1')
-    where = subprocess.run([sys.executable, '-c', 'import medgemma_tools; print(medgemma_tools.__file__)'], capture_output=True, text=True, env=env)
+    where = subprocess.run([sys.executable, '-c', 'import medgemma_tools; print(medgemma_tools.__file__)'], capture_output=True, text=True, encoding='utf-8', env=env)
     assert where.stdout.strip().startswith(str(tmp_path)), 'the copy is not the package that is imported: %s' % where.stdout
     done = subprocess.run([sys.executable, '-m', 'pytest', str(tmp_path / 'tests' / test_file), '-x', '-q', '-p', 'no:cacheprovider'],
-                          capture_output=True, text=True, timeout=900, env=env, cwd=str(tmp_path))
+                          capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900, env=env, cwd=str(tmp_path))
     return done.returncode == 0, done.stdout[-2000:]
 
 
 def needs_torch(test_file):
-    if test_file in ('test_torch.py',):
+    if test_file.split('::')[0] in ('test_torch.py', 'test_devices.py'):
         pytest.importorskip('torch')
 
 

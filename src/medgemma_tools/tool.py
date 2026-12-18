@@ -181,11 +181,11 @@ class ClassifierTool(MedicalTool):
         return limits
 
     def save_limits(self, path):
-        with open(path, 'w') as f:
+        with open(path, 'w', encoding='utf-8') as f:
             json.dump(self.limits, f, indent=1)
 
     def load_limits(self, path):
-        with open(path) as f:
+        with open(path, encoding='utf-8') as f:
             return self.use_limits(json.load(f))
 
     # ------------------------------------------------------------------ the answer
@@ -229,7 +229,7 @@ class ClassifierTool(MedicalTool):
                 one['validated_limits' if self.validated else 'limits_set_by_hand_not_validated'] = {
                     'absent_if': 'never' if t_out is None else '%s <= %.3f' % (ends[0], t_out),
                     'present_if': 'never' if t_in is None else '%s >= %.3f' % (ends[1], t_in), 'otherwise': 'a doctor reads'}
-                # the verdict in words as well: left to compare the numbers itself, a model placed 0.009 "between 0.041 and 0.501"
+                # the verdict in words as well as the limits: a model left to compare the numbers itself gets it wrong now and then
                 one['verdict_of_the_validated_rule' if self.validated else 'verdict_of_the_rule'] = (
                     'not certain enough: a doctor reads' if verdicts[finding] == 'refer' else verdicts[finding])
             answer['findings'].append(one)

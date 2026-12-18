@@ -1,20 +1,20 @@
-"""The network behind examples/cards/spot_classifier.yaml: what a card's `loader` and `preprocess` point at."""
+"""The network behind tool.yaml: what the card's `loader` and `preprocess` point at."""
 import numpy as np
 import torch
 
 torch.set_num_threads(1)                    # a tiny network: more threads only get in each other's way
 
 
-def spot_network():
+def network():
     return torch.nn.Sequential(torch.nn.Conv2d(1, 8, 5), torch.nn.ReLU(), torch.nn.AdaptiveAvgPool2d(1), torch.nn.Flatten(),
                                torch.nn.Dropout(0.3), torch.nn.Linear(8, 1))
 
 
-def load_spot_network(checkpoint):
+def load(checkpoint):
     """the card's loader: called with the card's checkpoint, returns the network with its weights"""
-    network = spot_network()
-    network.load_state_dict(torch.load(checkpoint, map_location='cpu'))
-    return network
+    model = network()
+    model.load_state_dict(torch.load(checkpoint, map_location='cpu'))
+    return model
 
 
 def to_tensor(image):
