@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "medgemma-tools"
+version = "0.1.0"
+description = "Plug medical classifiers, deterministic or Bayesian, into MedGemma 2 as tools, with a validated rule for which cases may go out without a doctor."
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "zijcheng"}]
+keywords = ["MedGemma", "medical imaging", "tool calling", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+dependencies = ["numpy>=1.22", "scipy>=1.8", "pyyaml>=5.4", "pillow>=9"]
+
+[project.optional-dependencies]
+# a torch network as a tool (CPU or GPU)
+torch = ["torch>=2.0"]
+# MedGemma 2 itself, in this process. The versions are the ones the package was run with; older ones were not tried.
+medgemma = ["torch>=2.6", "transformers>=5.27", "accelerate>=1.0"]
+test = ["pytest>=7"]
+
+[project.scripts]
+medgemma-tools = "medgemma_tools.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "mutation: deliberately wrong versions of the code, each of which the tests must catch (two to three minutes; skip with -m 'not mutation')",
+]

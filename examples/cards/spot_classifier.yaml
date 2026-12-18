@@ -1,0 +1,15 @@
+# A tool described in a file. Made usable by:   python examples/make_toy_cases.py   (writes the weights and the cases)
+name: find_spot
+description: Reads one image and returns the probability of a spot, with its uncertainty.
+modality: test image
+labels: [spot]
+
+loader: toy_models:load_spot_network        # module:function, found next to this card
+checkpoint: ../toy_cases/weights.pt         # relative to this card; ${NAME} would be read from the environment
+preprocess: toy_models:to_tensor
+samples: 20                                 # passes per case ...
+mc_dropout: true                            # ... that differ because dropout stays on
+device: cpu
+
+missed: 0.05                                # allowed: 5 % of the cases with a spot reported as free of it
+false_alarm: 0.05                           #          5 % of the cases without one reported as having it

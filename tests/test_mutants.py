@@ -1,0 +1,117 @@
+"""Deliberately wrong versions of the code that keeps a case from going out unread. Each must make the tests fail:
+a test that still passes on the wrong version protects nothing.
+
+Every wrong version is the package with one piece of text changed, in a copy; the test file named with it is run on the
+copy. Two to three minutes in all:   pytest -m mutation      (or leave them out:   pytest -m "not mutation")
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+ONE_CONTEXT = ("""        for _ in range(samples):
+            if autocast is None:
+                z = model(x)
+            else:
+                with autocast():
+                    z = model(x)
+            z = z.float()
+            out.append(act(z[:, None] if z.dim() == 1 else z))
+""", """        import contextlib
+        with (autocast() if autocast else contextlib.nullcontext()):
+            for _ in range(samples):
+                z = model(x).float()
+                out.append(act(z[:, None] if z.dim() == 1 else z))
+""")
+
+# (file, text, wrong text, the test file that must fail, what the wrong version does)
+MUTANTS = [
+    ('calibration.py', "out[high <= limits[0]] = 'absent'", "out[low <= limits[0]] = 'absent'", 'test_calibration.py', 'rules out by the low end'),
+    ('calibration.py', "out[low >= limits[1]] = 'present'", "out[high >= limits[1]] = 'present'", 'test_calibration.py', 'rules in by the high end'),
+    ('calibration.py', 'len(below), delta / 2)', 'len(below), 0.5)', 'test_calibration.py', 'limits without a safety margin'),
+    ('calibration.py', 'high[y][:, None]', 'high[:, None]', 'test_calibration.py', 'missed counted among all cases, not among those with the finding'),
+    ('calibration.py', 'while loss(w + step) > loss(w) and np.abs(step).max() > 1e-10:', 'while False:', 'test_calibration.py', 'recalibration without the check of a step'),
+    ('calibration.py', 'delta / len(findings))) for by in modes}', 'delta)) for by in modes}', 'test_calibration.py', 'every finding takes the whole chance of wrong limits'),
+    ('calibration.py', 'keep = np.arange(len(y)) if people is None else one_per_person(people)', 'keep = np.arange(len(y))', 'test_calibration.py', 'several cases of one person counted as independent'),
+    ('calibration.py', 'known = np.isfinite(y[:, j])', 'known = np.ones(len(y), dtype=bool)', 'test_calibration.py', 'cases with an unknown answer counted as without the finding'),
+    ('uncertainty.py', '(1 - level) / 2, (1 + level) / 2], axis=0)', '0.0, 1.0], axis=0)', 'test_uncertainty.py', 'interval = the whole range of the samples'),
+    ('uncertainty.py', "out['entropy'] - entropy(s).mean(0)", "out['entropy'] - entropy(s.mean(0))", 'test_uncertainty.py', 'model uncertainty always 0'),
+    ('tool.py', "if limits.get('made_from') != self.made_from():", 'if False:', 'test_tool.py', 'limits of other weights are accepted'),
+    ('tool.py', 'self.index = [labels.index(f) for f in self.findings]', 'self.index = list(range(len(self.findings)))', 'test_tool.py', 'after a meta-label is left out, the wrong outputs are read'),
+    ('tool.py', "if self.limits and self.by == 'interval' and self.limits.get('samples') not in (None, len(samples)):", 'if False:', 'test_tool.py', 'an interval of other passes is held against the limits'),
+    ('tool.py', 'if not np.isfinite(p).all() or p.min() < 0 or p.max() > 1:', 'if False:', 'test_tool.py', 'logits are taken for probabilities'),
+    ('tool.py', "C.decide(*C.ends(f, self.by), how['limits'][self.by])", "C.decide(*C.ends(f, 'probability'), how['limits'][self.by])", 'test_tool.py', 'limits set by the interval are held against the probability'),
+    ('agent.py', "if 'refer' in verdicts.values():", 'if False:', 'test_agent.py', 'the guard does not ask the rule'),
+    ('agent.py', "if any((f in decision['findings_present']) != (v == 'present') for f, v in verdicts.items() if v is not None):", 'if False:', 'test_agent.py', 'the guard accepts a disagreement'),
+    ('agent.py', "if action == 'report' and not (", 'if False and not (', 'test_agent.py', 'a finding placed in no list or in both is accepted'),
+    ('agent.py', 'sorted(present + absent) == sorted(set(names))', 'set(present + absent) <= set(names)', 'test_agent.py', 'a finding that was not placed at all is accepted'),
+    ('agent.py', "== case['id']:", "!= '':", 'test_agent.py', "another case's result is accepted"),
+    ('agent.py', "if c['name'] == 'submit_decision' and set(answers) != set(by_name):", 'if False:', 'test_agent.py', 'a decision before the tools is taken'),
+    ('agent.py', 'if require_validated and (unchecked or not validated):', 'if False:', 'test_agent.py', 'require_validated lets unvalidated cases out'),
+    ('agent.py', "'reasoning': answer.get('reasoning', '')", "'reasoning': ''", 'test_agent.py', 'the reasoning before a call is not handed back'),
+    ('agent.py', "if any(r['version'] != version for r in done.values()):", 'if False:', 'test_agent.py', 'results of other limits are mixed into one file'),
+    ('agent.py', "messages.append({'role': 'user', 'content': [{'type': 'text', 'text': NO_CALL}]})\n                continue", "break",
+     'test_agent.py', 'a turn without a call ends the case: no reminder, no second chance'),
+    ('agent.py', "NO_CALL = 'Use the tools. The case ends with a call of submit_decision.'", "NO_CALL = 'Use the tools.'", 'test_regression.py', 'other words after a turn without a call'),
+    ('agent.py', "what = [self.system, DECISION, NO_CALL,", "what = [self.system, DECISION,", 'test_agent.py', 'other words to the model, the same name for the results'),
+    ('agent.py', "self.max_turns, self.hand_back_reasoning,", "self.max_turns,", 'test_agent.py', 'runs with and without the reasoning handed back under one name'),
+    ('agent.py', "if self.hand_back_reasoning else ''", "", 'test_agent.py', 'the reasoning is handed back although switched off'),
+    ('llm.py', "(\\{.*?\\})<tool_call\\|>', said, re.S)", "(\\{.*?\\})<tool_call\\|>', text, re.S)", 'test_llm.py', 'a call inside the reasoning is carried out'),
+    ('llm.py', 'return zlib.crc32(str(case_id).encode()) + run', 'return run', 'test_llm.py', 'every case draws with the same seed'),
+    ('llm.py', 'image_tokens=1120, max_new_tokens=1024, sample=False', 'image_tokens=280, max_new_tokens=1024, sample=False', 'test_llm.py', "the image at a quarter of MedGemma 2's own size"),
+    ('llm.py', 'image_tokens=1120, max_new_tokens=1024, sample=False', 'image_tokens=1120, max_new_tokens=1024, sample=True', 'test_llm.py', 'words drawn by default'),
+    ('torch_tools.py', ONE_CONTEXT[0], ONE_CONTEXT[1], 'test_torch.py', 'one autocast context around all passes'),
+    ('torch_tools.py', '                    p.copy_(mean)', '                    pass', 'test_torch.py', 'the trained weights are not put back after a pass'),
+    ('torch_tools.py', '            if mc_dropout:\n                enable_dropout(m)', '            if False:\n                enable_dropout(m)', 'test_torch.py', 'dropout stays off: every pass the same'),
+    ('evaluate.py', "pairs = [(c, other[c['id']]) for c in a]", 'pairs = list(zip(a, b))', 'test_evaluate.py', 'two runs compared by the place in the file, not by the case'),
+    ('evaluate.py', "sorted(other) != sorted(c['id'] for c in a)", 'False', 'test_evaluate.py', 'runs on other cases are compared'),
+    ('evaluate.py', "rule[finding] if all(v in ('absent', 'present') for v in rule.values()) else 'refer'", "rule[finding] or 'refer'", 'test_evaluate.py', 'a case counted as reported though another finding is referred'),
+    ('cards.py', 'dict(checkpoint=checksum(checkpoint), samples=samples)', "dict(checkpoint='x', samples=samples)", 'test_cards.py', 'limits outlive the weights they were made for'),
+]
+
+
+def copy_with(tmp_path, file=None, old=None, new=None):
+    shutil.copytree(os.path.join(ROOT, 'src'), tmp_path / 'src', ignore=shutil.ignore_patterns('__pycache__', '*.egg-info'))
+    shutil.copytree(os.path.join(ROOT, 'tests'), tmp_path / 'tests', ignore=shutil.ignore_patterns('__pycache__'))
+    if file:
+        path = tmp_path / 'src' / 'medgemma_tools' / file
+        text = path.read_text()
+        assert text.count(old) == 1, 'the text to change is not there (once): %s' % old
+        path.write_text(text.replace(old, new))
+
+
+def suite_passes(tmp_path, test_file):
+    env = dict(os.environ, PYTHONPATH=str(tmp_path / 'src'), PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1')
+    where = subprocess.run([sys.executable, '-c', 'import medgemma_tools; print(medgemma_tools.__file__)'], capture_output=True, text=True, env=env)
+    assert where.stdout.strip().startswith(str(tmp_path)), 'the copy is not the package that is imported: %s' % where.stdout
+    done = subprocess.run([sys.executable, '-m', 'pytest', str(tmp_path / 'tests' / test_file), '-x', '-q', '-p', 'no:cacheprovider'],
+                          capture_output=True, text=True, timeout=900, env=env, cwd=str(tmp_path))
+    return done.returncode == 0, done.stdout[-2000:]
+
+
+def needs_torch(test_file):
+    if test_file in ('test_torch.py',):
+        pytest.importorskip('torch')
+
+
+@pytest.mark.mutation
+@pytest.mark.parametrize('test_file', sorted({m[3] for m in MUTANTS}))
+def test_the_unchanged_copy_passes(tmp_path, test_file):
+    # otherwise "the wrong version fails" could be the fault of the copying
+    needs_torch(test_file)
+    copy_with(tmp_path)
+    passed, output = suite_passes(tmp_path, test_file)
+    assert passed, output
+
+
+@pytest.mark.mutation
+@pytest.mark.parametrize('file, old, new, test_file, what', MUTANTS, ids=[m[4] for m in MUTANTS])
+def test_a_wrong_version_is_caught(tmp_path, file, old, new, test_file, what):
+    needs_torch(test_file)
+    copy_with(tmp_path, file, old, new)
+    passed, output = suite_passes(tmp_path, test_file)
+    assert not passed, 'SURVIVED: %s. The tests pass on a version that %s.' % (what, what)

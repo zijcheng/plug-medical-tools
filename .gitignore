@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Never in the repository: model weights, predictions, results, logs
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+*.npy
+*.npz
+*.jsonl
+*.log
+logs/
+out/
+runs/
+
+# Never in the repository: patients' data. (A figure for the documentation: git add -f.)
+*.dcm
+*.nii
+*.nii.gz
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.csv
+data/
+
+# Limits belong to one version of one network on one set of validation cases: made by `medgemma-tools calibrate`, not shipped
+*.limits.json
+
+# Credentials
+.env
+*.token

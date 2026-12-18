@@ -1,0 +1,26 @@
+# A Bayesian continual-learning classifier from our benchmark of continual learning under distribution shift, as a tool:
+# VCL with replay on fundus photographs, after its third stage. The benchmark's code and weights are not part of this
+# repository; the card says where they are through two environment variables:
+#
+#   export CL_BENCHMARK=/path/to/benchmark/code       # the folder that holds tasks.py and recipe.py
+#   export CL_WEIGHTS=/path/to/weights_s3.pt          # the network's weights after the stage wanted
+#   medgemma-tools calibrate examples/continual_learning_benchmark/card.yaml --data validation.npz
+#   medgemma-tools run --tool examples/continual_learning_benchmark/card.yaml --image photograph.png
+#
+# After the network is trained on a further stage, point CL_WEIGHTS at the new file and calibrate again: the limits of
+# the old weights are refused.
+name: classify_diabetic_retinopathy
+description: Reads one colour photograph of the retina and returns the probability of diabetic retinopathy, moderate or worse, with its uncertainty.
+modality: colour fundus photograph
+labels: ["diabetic retinopathy, moderate or worse"]
+
+python_path: ["${CL_BENCHMARK}"]
+loader: loader:load                         # loader.py next to this card
+checkpoint: ${CL_WEIGHTS}
+loader_args: {task: site/fundus, network: vcl}
+samples: 30                                 # every pass draws new weights from the posterior
+
+trained_on: [USA, CHINA, BRAZIL]
+missed: 0.05                                # placeholders: which errors are acceptable is a clinical decision
+false_alarm: 0.05
+notes: Deterministic networks of the benchmark load the same way with network deterministic and samples 1.

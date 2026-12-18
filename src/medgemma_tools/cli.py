@@ -1,0 +1,188 @@
+"""The command line.
+
+    medgemma-tools run --tool card.yaml --image scan.png               one case through the agent
+    medgemma-tools calibrate card.yaml --cases validation.csv          set a tool's limits on validation cases
+    medgemma-tools evaluate --tool card.yaml --cases test.csv --out results.jsonl      a set of cases through the agent, scored
+    medgemma-tools score results.jsonl                                 the scores of a finished run again
+    medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
+
+--tool can be given several times: the model then has several tools for a case.
+--llm medgemma (default, needs a GPU and the model), mock (no model: for trying the pipeline), server (--url of your own).
+
+A file of cases (.csv), one line per case:
+    image               path of the image, taken from the folder of the file
+    id, person, site    optional: the name of the case; who it is from (one person's cases stay together); where it is from
+    <label>             one column per label of the tool: 1, 0, or empty where not known
+    input:<field>       optional: path of a .npy array for tools that read another field of the case than the image (an ECG)
+For `calibrate`, --data validation.npz takes probabilities worked out before instead: p [passes, n, labels] or [n, labels],
+y [n, labels], optionally person [n].
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+
+import numpy as np
+
+from . import evaluate as E
+from .agent import Agent, as_image
+from .cards import limits_path, tool_from_card
+
+
+def read_cases(path, tools=()):
+    """the cases of a .csv file, one at a time: an image is opened when its case is asked for"""
+    labels = [f for t in tools for f in getattr(t, 'labels', t.findings)]
+    folder = os.path.dirname(os.path.abspath(path))
+    with open(path, newline='') as f:
+        for n, row in enumerate(csv.DictReader(f)):
+            case = {'id': row.get('id') or '%s-%d' % (os.path.splitext(os.path.basename(path))[0], n)}
+            if row.get('image'):
+                case['image'] = as_image(os.path.join(folder, row['image']))
+            for key in ('person', 'site'):
+                if row.get(key):
+                    case[key] = row[key]
+            for key, value in row.items():
+                if key and key.startswith('input:') and value:
+                    case[key[len('input:'):]] = np.load(os.path.join(folder, value))
+            if any(label in row for label in labels):
+                case['y'] = {label: (float(row[label]) if row.get(label) not in (None, '') else None) for label in labels}
+            yield case
+
+
+def make_llm(a):
+    from . import llm as L
+    if a.llm == 'mock':
+        return L.MockLLM()
+    if a.llm == 'server':
+        if not a.url:
+            raise SystemExit('--llm server needs --url, e.g. http://localhost:8000/v1')
+        return L.OpenAIServer(a.url, a.model)
+    return L.MedGemma(a.model, image_tokens=a.image_tokens, sample=a.sample, local_files_only=a.offline)
+
+
+def make_agent(a):
+    tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
+    return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated)
+
+
+def run(a):
+    result = make_agent(a).run(a.image, case_id=a.case_id)
+    if a.json:
+        for m in result['messages']:
+            if isinstance(m['content'], list):
+                m['content'] = [c if c['type'] == 'text' else {'type': 'image'} for c in m['content']]
+        print(json.dumps(result, indent=1))
+        return
+    print('case %s: %s' % (result['case_id'], 'REPORT without a doctor' if result['action'] == 'report' else 'REFER: a doctor reads'))
+    print('why: %s%s' % (result['why'], '' if result['validated'] else '   [not every finding has validated limits]'))
+    if result['action'] == 'report':
+        print('present: %s' % (', '.join(result['findings_present']) or 'none'))
+        print('absent:  %s' % (', '.join(result['findings_absent']) or 'none'))
+    for name, answer in result['tool_answers'].items():
+        for f in answer.get('findings', []):
+            interval = '  interval %s' % f[next(k for k in f if k.startswith('interval_'))] if any(k.startswith('interval_') for k in f) else ''
+            print('  %s / %s: probability %.3f%s  rule: %s' % (name, f['finding'], f['probability'], interval, result['verdicts'].get(f['finding']) or 'no limits'))
+    if result['model']:
+        print("the model's reason: %s" % result['model']['reason'])
+
+
+def calibrate(a):
+    tool = tool_from_card(a.card, load_limits=False)             # limits of an earlier version of the network would be refused, and are about to be replaced
+    card = tool.card
+    if a.data:
+        z = np.load(a.data)
+        p, y, people = z['p'], z['y'], z['person'] if 'person' in z.files else None
+    else:
+        p, y, people = [], [], []
+        for case in read_cases(a.cases, [tool]):                 # one case at a time: the images are not all held at once
+            if 'y' not in case:
+                raise SystemExit('%s has no columns for the labels: %s' % (a.cases, ', '.join(tool.labels)))
+            p.append(tool.samples(case))
+            y.append([np.nan if case['y'][label] is None else case['y'][label] for label in tool.labels])
+            people.append(case.get('person'))
+        p, y, people = np.stack(p, 1), np.array(y), None if None in people else people
+    missed = card.get('missed', 0.05) if a.missed is None else a.missed
+    false_alarm = card.get('false_alarm', 0.05) if a.false_alarm is None else a.false_alarm
+    limits = tool.calibrate(p, y, people, missed, false_alarm, a.delta)
+    out = a.out or limits_path(card)
+    tool.save_limits(out)
+    print('%s: %d validation cases%s, %d pass%s per case; allowed: missed %g, false alarm %g' % (
+        tool.name, limits['cases'], '' if people is None else ' (one per person)', limits['samples'], '' if limits['samples'] == 1 else 'es', missed, false_alarm))
+    for finding, one in limits['findings'].items():
+        for by, (t_out, t_in) in one['limits'].items():
+            print('  %-32s %4d with, %5d without   by %-11s absent up to %s, present from %s%s' % (
+                finding[:32], one['ill'], one['healthy'], by, 'never' if t_out is None else '%.3f' % t_out, 'never' if t_in is None else '%.3f' % t_in,
+                '   (%s)' % one['problem'] if 'problem' in one else ''))
+    print('written to %s' % out)
+
+
+def evaluate(a):
+    agent = make_agent(a)
+    records = agent.run_dataset(read_cases(a.cases, agent.tools), out=a.out)
+    report(records, a.out)
+
+
+def report(records, path=None):
+    rows = E.score(records)
+    E.show(rows, path and os.path.splitext(path)[0] + '.csv')
+    if not rows:
+        print('no truth given for the cases: nothing to score')
+    print('\n'.join(E.summary(records)))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='medgemma-tools', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest='what', required=True)
+
+    def agent_options(p):
+        p.add_argument('--tool', action='append', required=True, metavar='CARD', help='a tool card (.yaml or .json); give it again for further tools')
+        p.add_argument('--llm', choices=('medgemma', 'mock', 'server'), default='medgemma')
+        p.add_argument('--model', default='google/medgemma-2-E4B-it')
+        p.add_argument('--url', default='', help='with --llm server: the address of an OpenAI-style server of your own, up to /v1')
+        p.add_argument('--image-tokens', type=int, default=1120, help='tokens per image; 1120 is what MedGemma 2 uses for a single image')
+        p.add_argument('--sample', action='store_true', help='draw the words with the settings of the model card instead of taking the most likely one')
+        p.add_argument('--offline', action='store_true', help='load the model from the local copy only; nothing is fetched')
+        p.add_argument('--blind', action='store_true', help='the model does not see the image, only the tools')
+        p.add_argument('--hide-limits', action='store_true', help='the tools do not tell the model their limits and verdicts (the guard still uses them)')
+        p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
+
+    p = sub.add_parser('run', help='one case through the agent')
+    agent_options(p)
+    p.add_argument('--image', required=True)
+    p.add_argument('--case-id')
+    p.add_argument('--json', action='store_true', help='print the whole result, with the conversation')
+    p.set_defaults(do=run)
+
+    p = sub.add_parser('calibrate', help="set a tool's limits on validation cases")
+    p.add_argument('card')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--cases', help='a .csv file of validation cases; the network is run on them')
+    source.add_argument('--data', help='a .npz file with p, y and optionally person, worked out before')
+    p.add_argument('--missed', type=float, help='allowed share of the cases with a finding that are reported as absent (default: the card, else 0.05)')
+    p.add_argument('--false-alarm', type=float, help='allowed share of the cases without it that are reported as present (default: the card, else 0.05)')
+    p.add_argument('--delta', type=float, default=0.05, help='allowed chance that the limits do not hold')
+    p.add_argument('--out', help='where to write the limits (default: the place the card names, else next to the card)')
+    p.set_defaults(do=calibrate)
+
+    p = sub.add_parser('evaluate', help='a set of cases through the agent, scored')
+    agent_options(p)
+    p.add_argument('--cases', required=True, help='a .csv file of cases')
+    p.add_argument('--out', required=True, help='a .jsonl file, one line per case; a stopped run goes on where it stopped')
+    p.set_defaults(do=evaluate)
+
+    p = sub.add_parser('score', help='the scores of a finished run')
+    p.add_argument('results')
+    p.set_defaults(do=lambda a: report(E.read(a.results), a.results))
+
+    p = sub.add_parser('compare', help='two runs on the same cases: where the decisions differ')
+    p.add_argument('first')
+    p.add_argument('second')
+    p.set_defaults(do=lambda a: print('\n'.join(E.compare(E.read(a.first), E.read(a.second)))))
+
+    a = ap.parse_args(argv)
+    a.do(a)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

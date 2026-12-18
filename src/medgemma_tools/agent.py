@@ -1,0 +1,254 @@
+"""The agent: the language model calls the tools, then hands in ONE decision; the guard has the last word.
+
+    agent = Agent(MedGemma(), [tool, another_tool])
+    result = agent.run(image)                       # or agent.run('scan.png'), agent.run(ecg=signal), agent.run({...a case...})
+    result['action']                                # 'report': goes out without a doctor;  'refer': a doctor reads
+
+The one road to a report without a doctor: the model called every tool, handed in a well-formed final diagnosis, AND
+the rule of the tools reports the same findings. Everything else is referred: no decision, a malformed one, a decision
+before the tools were used, a finding outside its limits, a disagreement. So the model can send a case to a doctor that
+the rule would have reported, never the other way round; the error limits of the rule (calibration.py) can be lost by
+new kinds of cases, not by the model.
+
+A tool without limits has no rule to check the model against. Its findings then go out on the model's word alone, the
+result says so ('validated': False), and Agent(..., require_validated=True) refers such cases instead.
+"""
+import hashlib
+import itertools
+import json
+import os
+import warnings
+
+from .tool import MedicalTool
+
+# What the model is asked. "refer" is not among its words: asked whether to refer, a model referred every clearly ill
+# patient, because the ill need a doctor; the question is only whether the READING is certain enough.
+ACTIONS = {'final_diagnosis': 'report', 'doctor_reads': 'refer'}
+
+# Two lists, and every finding in exactly one of them. With a list of the present findings alone, a model named a finding
+# there while its own reason said "very low probability": silence about a finding is no statement.
+DECISION = {'type': 'function', 'function': {
+    'name': 'submit_decision',
+    'description': 'Hand in the decision on the case. Call it once, after the other tools.',
+    'parameters': {'type': 'object', 'properties': {
+        'action': {'type': 'string', 'enum': list(ACTIONS), 'description': 'final_diagnosis: the reading is certain enough to stand as it is, whether a disease is present or absent. doctor_reads: the reading is not certain enough, a doctor must read the image.'},
+        'findings_present': {'type': 'array', 'items': {'type': 'string'}, 'description': 'for final_diagnosis: the findings that ARE present, by the names the tool uses; empty if none is'},
+        'findings_absent': {'type': 'array', 'items': {'type': 'string'}, 'description': 'for final_diagnosis: the findings that are NOT present, by the same names; empty if all are present'},
+        'reason': {'type': 'string', 'description': 'one or two sentences for the doctor, quoting the numbers the decision rests on'}},
+        'required': ['action', 'findings_present', 'findings_absent', 'reason']}}}
+
+SYSTEM = """You coordinate the reading of medical images. For every case you decide one thing: is the reading certain enough?
+- final_diagnosis: yes. The reading stands without a doctor having looked at the image. This holds for a disease that is clearly present as well as for one that is clearly absent; a patient with a disease is sent to treatment in any case.
+- doctor_reads: no. A doctor must look at the image.
+Call the examination tools first, then call submit_decision once. For a final diagnosis put every finding the tools report into exactly one of the two lists: findings_present if it is there, findings_absent if it is not. Rest the decision on the tools' output: the probability of each finding and how uncertain it is. The uncertainty is the width of the interval where the tool gives one, and the entropy (0 bits: certain, 1 bit: no better than a coin). Where the tool gives the verdict of its validated rule, follow it unless the image speaks against it.
+A missed disease is worse than an unneeded reading: when in doubt, choose doctor_reads. Choose it also when the image is of poor quality, when it shows something the tools do not cover, or when what you see disagrees with the tool. Never invent a number."""
+
+
+# What the model is told after a turn without a call; the words of the runs the defaults rest on. MedGemma 2 now and then writes its
+# decision as text instead of calling submit_decision, and then reasons for the rest of its turns that it has handed in already. Telling
+# it outright that nothing was handed in changed nothing in the one case where that was tried, so these words stand.
+NO_CALL = 'Use the tools. The case ends with a call of submit_decision.'
+
+
+def check_decision(arguments, names):
+    """The decision in plain form (action 'report' or 'refer'), or None if it is not well formed. A final diagnosis
+    must place EVERY finding of the tools (names) in exactly one of the two lists; a decision for the doctor needs none."""
+    if not isinstance(arguments, dict) or arguments.get('action') not in list(ACTIONS):
+        return None
+    lists = [arguments.get(k) or [] for k in ('findings_present', 'findings_absent')]
+    if not all(isinstance(one, list) and all(isinstance(f, str) for f in one) for one in lists):
+        return None
+    present, absent = (sorted(set(one)) for one in lists)
+    action = ACTIONS[arguments['action']]
+    if action == 'report' and not (set(present).isdisjoint(absent) and sorted(present + absent) == sorted(set(names))):
+        return None
+    return dict(action=action, findings_present=present, findings_absent=absent, reason=str(arguments.get('reason', '')))
+
+
+def guard(decision, verdicts, validated=True, require_validated=False):
+    """(final action, findings present, why).
+
+    decision    check_decision's, or None
+    verdicts    {finding: 'absent' | 'present' | 'refer' | None} from the tools that were run; None: no limits for it
+    validated   whether the limits behind the verdicts were set by `calibrate` (False: by hand)
+    A finding with a verdict goes out only as the rule has it; a finding without one goes out on the model's word."""
+    if decision is None:
+        return 'refer', [], 'no valid decision from the model'
+    if decision['action'] == 'refer':
+        return 'refer', [], 'the model refers'
+    if not verdicts:
+        return 'refer', [], 'no tool was used'
+    if 'refer' in verdicts.values():
+        return 'refer', [], 'outside the validated limits' if validated else 'outside the limits'
+    unchecked = sorted(f for f, v in verdicts.items() if v is None)
+    if require_validated and (unchecked or not validated):
+        return 'refer', [], 'no validated limits'
+    if any((f in decision['findings_present']) != (v == 'present') for f, v in verdicts.items() if v is not None):
+        return 'refer', [], 'model and tool disagree'
+    if unchecked:
+        why = "the model's word alone, no limits to check it: " + ', '.join(unchecked)
+    else:
+        why = 'model and validated rule agree' if validated else 'model and rule agree (limits set by hand, not validated)'
+    return 'report', sorted(decision['findings_present']), why
+
+
+def as_image(image):
+    """a PIL image from a path, an array of 8-bit pixels or a PIL image"""
+    from PIL import Image
+    if isinstance(image, Image.Image):
+        return image
+    if isinstance(image, (str, os.PathLike)):
+        with Image.open(image) as opened:
+            return opened.copy()
+    import numpy as np
+    pixels = np.asarray(image)
+    if pixels.dtype != np.uint8 or pixels.ndim not in (2, 3):
+        raise ValueError('the image of the case is no picture the model can be shown (%s of shape %s): give a path, a PIL image or an array of '
+                         '8-bit pixels, or make the agent with see_image=False' % (pixels.dtype, pixels.shape))
+    return Image.fromarray(pixels)
+
+
+class Agent:
+    """llm: a function (messages, tools) -> answer, see llm.py. tools: one MedicalTool or several.
+
+    see_image           False: the model is not shown the image, only the tools' answers. Needed where the tools' input
+                        is no picture (a tensor that is already preprocessed, a table of features)
+    require_validated   True: a case goes out only on limits set by `calibrate`; without them it is referred
+    max_turns           turns the model has for its calls and its decision
+    hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call. (Our full
+                        runs were made that way; which of the two gives fewer malformed decisions is not measured.)
+    system              the instructions (the default ones are those our runs were made with)"""
+
+    def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, system=SYSTEM):
+        self.llm, self.tools = llm, [tools] if isinstance(tools, MedicalTool) else list(tools)
+        self.see_image, self.max_turns, self.require_validated, self.system = see_image, max_turns, require_validated, system
+        self.hand_back_reasoning = hand_back_reasoning
+        self._count = itertools.count(1)
+        if not self.tools or not all(isinstance(t, MedicalTool) for t in self.tools):
+            raise ValueError('tools: one MedicalTool or a list of them')
+        names, findings = [t.name for t in self.tools], [f for t in self.tools for f in t.findings]
+        if len(set(names)) != len(names) or 'submit_decision' in names:
+            raise ValueError('every tool needs a name of its own (submit_decision is taken): %s' % ', '.join(names))
+        if len(set(findings)) != len(findings):
+            raise ValueError('two tools report a finding of the same name; a decision could not say which is meant: %s'
+                             % ', '.join(sorted({f for f in findings if findings.count(f) > 1})))
+        self.findings = findings
+        open_ = [t.name for t in self.tools if t.findings and getattr(t, 'limits', True) is None]
+        if open_ and not require_validated:
+            warnings.warn('no limits for %s: its findings go out on the word of the language model alone. For trying things out only; '
+                          'calibrate the tool on validation cases first.' % ', '.join(open_), stacklevel=2)
+
+    @property
+    def validated(self):
+        """True if every finding stands under limits set by `calibrate`"""
+        return all(t.validated for t in self.tools if t.findings)
+
+    def case(self, image=None, case_id=None, **fields):
+        """the case as the tools get it: {'id', 'image', ...}. A path is opened; everything else is handed on as it is."""
+        case = dict(image) if isinstance(image, dict) else dict(fields, **({} if image is None else {'image': image}))
+        case['id'] = str(case['id'] if case.get('id') is not None else case_id if case_id is not None else 'case-%04d' % next(self._count))
+        if isinstance(case.get('image'), (str, os.PathLike)):
+            case['image'] = as_image(case['image'])
+        return case
+
+    def run(self, image=None, case_id=None, **fields):
+        """One case through the agent. Returns
+            action, findings_present, findings_absent    what goes out: 'report' with its findings, or 'refer'
+            why                 the guard's reason
+            validated           True if every finding stands under limits set by `calibrate`
+            model               the model's own decision, or None if it handed in no valid one
+            verdicts            the rule's verdict per finding, from the tools the model called
+            tool_answers        what each tool told the model
+            messages, raw       the conversation, and the model's turns word for word"""
+        case = self.case(image, case_id, **fields)
+        by_name = {t.name: t for t in self.tools}
+        schemas = [t.schema() for t in self.tools] + [DECISION]
+        text = 'Case %s: one %s. Examine it and hand in your decision.' % (case['id'], ', '.join(sorted({t.modality for t in self.tools})))
+        shown = self.see_image and case.get('image') is not None
+        content = [{'type': 'image', 'image': as_image(case['image']).convert('RGB')}] if shown else []
+        messages = [{'role': 'system', 'content': self.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': text}]}]
+        verdicts, answers, decision, done, raw = {}, {}, None, False, []
+        if hasattr(self.llm, 'start_case'):
+            self.llm.start_case(case['id'])
+        for turn in range(self.max_turns):
+            answer = self.llm(messages, schemas)
+            raw.append(answer.get('raw', ''))            # word for word: 'messages' keep only what the parser read
+            calls = [dict(c, id='call_%d_%d' % (turn, i)) for i, c in enumerate(answer['tool_calls'])]
+            # what the model reasoned before a call is handed back with the call, as the chat template of Gemma 4 and MedGemma 2 provides
+            # within a chain of tool calls (it drops the reasoning again once a new user message follows)
+            messages.append({'role': 'assistant', 'content': answer['content'], 'reasoning': answer.get('reasoning', '') if self.hand_back_reasoning else '',
+                             'tool_calls': [{'id': c['id'], 'type': 'function', 'function': {'name': c['name'], 'arguments': c['arguments']}} for c in calls]})
+            if not calls:
+                messages.append({'role': 'user', 'content': [{'type': 'text', 'text': NO_CALL}]})
+                continue
+            for c in calls:
+                if c['name'] == 'submit_decision' and set(answers) != set(by_name):
+                    reply = {'error': 'call first: ' + ', '.join(sorted(set(by_name) - set(answers)))}
+                elif c['name'] == 'submit_decision':
+                    decision, done = check_decision(c['arguments'], self.findings), True
+                    reply = {'status': 'received'}
+                elif c['name'] in by_name and isinstance(c['arguments'], dict) and str(c['arguments'].get('case_id')) == case['id']:
+                    reply, v = by_name[c['name']].run(case)
+                    verdicts.update(v)
+                    answers[c['name']] = reply
+                else:
+                    reply = {'error': 'no such tool or case; the case is %s, the tools are %s' % (case['id'], ', '.join(list(by_name) + ['submit_decision']))}
+                messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
+                if done:
+                    break
+            if done:
+                break
+        action, present, why = guard(decision, verdicts, self.validated, self.require_validated)
+        absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
+        return dict(case_id=case['id'], action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
+                    model=decision, verdicts=verdicts, tool_answers=answers, messages=messages, raw=raw)
+
+    def version(self):
+        """a short name of everything a decision depends on besides the case: instructions, tools, limits, model settings"""
+        llm = self.llm.describe() if hasattr(self.llm, 'describe') else type(self.llm).__name__
+        what = [self.system, DECISION, NO_CALL, self.see_image, self.require_validated, self.max_turns, self.hand_back_reasoning,
+                [t.describe() for t in self.tools], llm]
+        return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
+
+    def run_dataset(self, cases, out=None):
+        """Every case of an iterable through the agent; returns one record per case (the result without the pixels, plus
+        what scoring needs). A case is a dict: 'id', 'image' and whatever the tools read; for scoring also
+        'y': {finding: 1 or 0}, 'person', 'site'.
+        out: a .jsonl file that gets one line per case as it is finished. A run that was stopped goes on where it
+        stopped; a file made with other instructions, tools, limits or model settings is refused."""
+        version, done = self.version(), {}
+        if out and os.path.exists(out):
+            with open(out) as f:
+                done = {r['id']: r for r in map(json.loads, f)}
+            if any(r['version'] != version for r in done.values()):
+                raise ValueError('%s was made with other instructions, tools, limits or model settings: move it away first' % out)
+        records, file = [], open(out, 'a') if out else None
+        try:
+            for case in cases:
+                case = self.case(case)
+                if case['id'] not in done:
+                    done[case['id']] = self.record(case, self.run(case), version)
+                    if file:
+                        file.write(json.dumps(done[case['id']]) + '\n')
+                        file.flush()
+                records.append(done[case['id']])
+        finally:
+            if file:
+                file.close()
+        return records
+
+    def record(self, case, result, version):
+        """the result as a line of the results file: no pixels, and the rule's verdict and the probability of EVERY
+        finding, also of a tool the model did not call (the rule alone would have run it)"""
+        for m in result['messages']:
+            if isinstance(m['content'], list):
+                m['content'] = [c if c['type'] == 'text' else {'type': 'image'} for c in m['content']]
+        rule, p = {}, {}
+        for tool in self.tools:
+            answer, verdicts = (result['tool_answers'][tool.name], None) if tool.name in result['tool_answers'] else tool.run(case)
+            rule.update(verdicts if verdicts is not None else {f: result['verdicts'].get(f) for f in tool.findings})
+            p.update({f['finding']: f['probability'] for f in answer.get('findings', [])})
+        y = case.get('y')
+        known = lambda v: v is not None and v == v                                    # noqa: E731   (nan: not known)
+        return dict(result, id=case['id'], version=version, site=case.get('site'), person=str(case.get('person', case['id'])),
+                    y=None if y is None else {f: (int(y[f]) if known(y.get(f)) else None) for f in self.findings}, p=p, rule=rule)
