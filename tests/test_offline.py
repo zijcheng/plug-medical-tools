@@ -263,6 +263,22 @@ def test_an_ensemble_is_one_file_per_member(tmp_path, monkeypatch):
     assert made['limits']['samples'] == 2 and tool.limits is None                   # the limits are the app's; the tool itself is left as it was
 
 
+def test_a_large_network_goes_to_the_phone_in_parts(tmp_path, monkeypatch):
+    tool = ClassifierTool.from_torch(bright(), 'classify_lesion', 'Reads one photograph of the skin.', ['lesion'], preprocess=to_tensor)
+    offline.write_network(bright(), 'sigmoid', torch.zeros(1, 1, 8, 8), tmp_path / 'whole.onnx')
+    whole = (tmp_path / 'whole.onnx').read_bytes()
+    monkeypatch.setattr(offline, 'PART', 1000)                                      # a browser does not keep one file of hundreds of megabytes
+    offline.export(tool, cases(), tmp_path / 'out', HOW, runtime=archive(tmp_path, monkeypatch), say=lambda text: None)
+    config = json.loads((tmp_path / 'out' / 'config.json').read_text(encoding='utf-8'))
+    model = config['models'][0]
+    parts = [(tmp_path / 'out' / name).read_bytes() for name in model['parts']]
+    assert len(parts) == -(-len(whole) // 1000) > 2 and all(len(part) == 1000 for part in parts[:-1]) and model['parts'][0] == 'model_0.onnx.part000'
+    assert len(b''.join(parts)) == model['bytes'] == len(whole) and hashlib.sha256(b''.join(parts)).hexdigest() == model['sha256']     # joined in order, they are the file
+    assert not (tmp_path / 'out' / 'model_0.onnx').exists() and set(model['parts']) <= set(config['files']) and 'model_0.onnx' not in config['files']
+    offline.export(tool, cases(), tmp_path / 'out', HOW, runtime=archive(tmp_path, monkeypatch), say=lambda text: None)             # again into the same folder
+    assert sorted(f.name for f in (tmp_path / 'out').glob('model_*')) == sorted(json.loads((tmp_path / 'out' / 'config.json').read_text(encoding='utf-8'))['models'][0]['parts'])
+
+
 # ---------------------------------------------------------------------- what is refused at the export
 def test_the_declared_preprocessing_must_be_the_tools(tmp_path, monkeypatch):
     def other(image):                                                               # the tool was validated on images scaled to -1..1; the card says -2..2
@@ -315,7 +331,7 @@ def test_the_app_of_a_card(app):
     assert config['limits']['validated'] and config['limits']['cases'] == 400 and config['limits']['samples'] == 12
     t_out, t_in = config['limits']['findings']['lesion']['limits']['interval']
     assert t_out is not None and t_in is not None and t_out < t_in                  # brightness tells the cases apart, so both sides open
-    assert config['models'] == [dict(file='model_0.onnx', sha256=offline.checksum(folder / 'model_0.onnx'), bytes=(folder / 'model_0.onnx').stat().st_size)]
+    assert config['models'] == [dict(file='model_0.onnx', sha256=offline.checksum(folder / 'model_0.onnx'), bytes=(folder / 'model_0.onnx').stat().st_size, parts=['model_0.onnx'])]
     # the app keeps every file of the folder, and the keeper carries the version, so a new export is fetched anew
     assert set(config['files']) == {'./', 'config.json'} | {str(f.relative_to(folder)).replace('\\', '/') for f in folder.rglob('*') if f.is_file() and f.name != 'sw.js'}
     assert "const VERSION = '%s';" % config['version'] in (folder / 'sw.js').read_text(encoding='utf-8')

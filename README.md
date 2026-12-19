@@ -269,14 +269,20 @@ What the export does so that the phone gives what your machine gives:
 - **What the phone cannot do:** anything before the network other than the declared steps (a crop to the organ, a
   segmentation), and images that are not 8-bit PNG or JPEG. A JPEG is decoded by the phone's own decoder, whose pixels
   can differ from your machine's by a grey level or two.
-- **Size and speed** are those of the network: the folder is the ONNX file plus 15 MB for the runtime
-  ([onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web), fetched from the npm registry at the export and
-  checked against its checksum; `--runtime` takes a copy where the machine has no network). Every pass is one run of
-  the network on the phone's processor.
+- **Size and speed** are those of the network: the folder is the ONNX file (in parts of 32 MB where it is larger)
+  plus 15 MB for the runtime ([onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web), fetched from the npm
+  registry at the export and checked against its checksum; `--runtime` takes a copy where the machine has no network).
+  Every pass is one run of the network on the phone's processor. A network with drawn weights is twice its size (a mean
+  and a spread per weight) and needs several times that in memory.
+- **A large network may be too much for a phone.** A ViT-B/14 with a Gaussian over each of its 86 million weights
+  (random weights, to measure) made a folder of 700 MB; a desktop browser kept it, opened it without a network and
+  took 3 s a pass, but used 2.5 GB of memory and more, which a phone's browser does not give a page.
+- **The export takes its time on a large network**: it runs every validation case through the ONNX file, with
+  onnxruntime on this machine (on an NVIDIA card where `onnxruntime-gpu` is installed; that path has not been run).
 
 It has been run with small networks (dropout, drawn weights, an ensemble) in a browser the size of a phone, with the
-network cut after the first visit; not yet on an iPhone, and not yet with a network of the size of a vision
-transformer. From Python: `from medgemma_tools.offline import export`.
+network cut after the first visit, and with the ViT-B/14 above in the same browser on a computer; not yet on an iPhone.
+From Python: `from medgemma_tools.offline import export`.
 
 ## Command line
 

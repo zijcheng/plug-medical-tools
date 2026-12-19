@@ -3,7 +3,7 @@
   'use strict';
   const $ = id => document.getElementById(id), core = self.MGT;
   const MOST = 16777216;                                       // pixels a canvas takes on a phone
-  let config, sessions = null, cases = 0;
+  let config, sessions = null, cases = 0, refused = false;
 
   function say(text, wrong) {
     $('status').textContent = text;
@@ -61,10 +61,16 @@
     ort.env.wasm.wasmPaths = new URL('ort/', location.href).href;
     if (!self.crossOriginIsolated) ort.env.wasm.numThreads = 1;
     const made = [];
-    for (const model of config.models) {
-      const bytes = await (await fetch(model.file)).arrayBuffer();
+    for (const model of config.models) {                       // a large network comes in parts: joined here, and checked as a whole
+      const bytes = new Uint8Array(model.bytes);
+      let at = 0;
+      for (const part of model.parts) {
+        const piece = new Uint8Array(await (await fetch(part)).arrayBuffer());
+        if (at + piece.length <= bytes.length) bytes.set(piece, at);
+        at += piece.length;
+      }
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
-      if (digest !== model.sha256) throw new Error(model.file + ' is not the file of this version of the app. Load the app again with a network.');
+      if (at !== model.bytes || digest !== model.sha256) throw new Error(model.file + ' is not the file of this version of the app. Load the app again with a network.');
       made.push(await ort.InferenceSession.create(bytes, {executionProviders: ['wasm']}));
     }
     return made;
@@ -107,7 +113,10 @@
   }
 
   async function foot() {
-    const where = await kept() ? 'Kept on this device: works without a network.' : 'Not kept on this device yet: it needs the network to open.';
+    const megabytes = Math.ceil(config.models.reduce((sum, model) => sum + model.bytes, 16e6) / 1e6);
+    const where = await kept() ? 'Kept on this device: works without a network.'
+      : refused ? 'This device did not keep the app (it may lack the room for ' + megabytes + ' MB): it needs the network to open.'
+        : 'Not kept on this device yet: it needs the network to open.';
     $('foot').textContent = where + ' The image stays on this device. Version ' + config.version + '.';
   }
 
@@ -141,7 +150,11 @@
     $('title').textContent = config.title;
     $('about').textContent = config.tool.description;
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(foot, foot);
+      navigator.serviceWorker.register('sw.js').then(registration => {
+        const keeper = registration.installing;                // fetches every file; it ends as redundant if one cannot be kept
+        if (keeper) keeper.addEventListener('statechange', () => { refused = keeper.state === 'redundant' || refused; foot(); });
+        return navigator.serviceWorker.ready;
+      }).then(foot, foot);
       navigator.serviceWorker.addEventListener('controllerchange', foot);
     }
     await foot();

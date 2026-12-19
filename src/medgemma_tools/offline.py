@@ -68,6 +68,7 @@ RUNTIME = dict(version='1.31.1', url='https://registry.npmjs.org/onnxruntime-web
                       '3d7ad0ef793cd9447',
                files=('ort.wasm.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm'))
 PASSES = 200                    # passes of the network and of its file that are compared, where the passes differ
+PART = 32 << 20                 # a network's file goes to the phone in parts of this many bytes: a browser does not keep one file of hundreds of megabytes
 WHY = {'report': 'inside the validated limits; the rule alone decided, no language model read the case', 'refer': 'outside the validated limits'}
 
 
@@ -225,6 +226,21 @@ def checksum(path):
     return h.hexdigest()
 
 
+def in_parts(path):
+    """A network's file as the phone fetches it: {'file', 'sha256' and 'bytes' of the whole, 'parts': the names of its
+    pieces in order}. A file of more than one part is cut up and removed; the phone joins the parts and checks the whole."""
+    whole = dict(file=path.name, sha256=checksum(path), bytes=path.stat().st_size, parts=[path.name])
+    if whole['bytes'] > PART:
+        whole['parts'] = []
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(PART), b''):
+                whole['parts'].append('%s.part%03d' % (path.name, len(whole['parts'])))
+                with open(path.parent / whole['parts'][-1], 'wb') as part:
+                    part.write(block)
+        path.unlink()
+    return whole
+
+
 class Runner:
     """What the phone runs, run here: the files of the networks, `samples` passes each. As the `predict` of a tool it
     takes an image and prepares it as the phone does. On an NVIDIA card where onnxruntime-gpu is installed (thousands of
@@ -366,7 +382,7 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
     title, how = title or (how or {}).get('title') or tool.modality[:1].upper() + tool.modality[1:], check_how(how)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob('model_*.onnx'):
+    for old in out.glob('model_*.onnx*'):
         old.unlink()
     shape = (1, 3 if how['colour'] == 'rgb' else 1, how['size'][0], how['size'][1])
     files = [out / ('model_%d.onnx' % i) for i in range(len(predict.models))]
@@ -415,9 +431,10 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
                        icons=[dict(src='icon-%d.png' % side, sizes='%dx%d' % (side, side), type='image/png') for side in (180, 512)]), f, indent=1)
     config = dict(title=title, runtime=RUNTIME['version'], samples=predict.samples, level=twin.level, by=twin.by, input=how, limits=limits,
                   tool=dict(name=tool.name, description=tool.description, modality=tool.modality, labels=tool.labels, findings=twin.findings, index=twin.index),
-                  models=[dict(file=f.name, sha256=checksum(f), bytes=f.stat().st_size) for f in files], why=WHY,
-                  card=dict(style=display.STYLE, icons=display.ICONS, words={str(k): v for k, v in display.WORDS.items()}), vectors=vectors(twin, runner, how))
-    kept = sorted(list(PAGES) + ['manifest.webmanifest', 'icon-180.png', 'icon-512.png'] + ['ort/' + name for name in RUNTIME['files']] + [f.name for f in files])
+                  why=WHY, card=dict(style=display.STYLE, icons=display.ICONS, words={str(k): v for k, v in display.WORDS.items()}), vectors=vectors(twin, runner, how))
+    config['models'] = [in_parts(f) for f in files]              # last: everything that runs the files here has run
+    kept = sorted(list(PAGES) + ['manifest.webmanifest', 'icon-180.png', 'icon-512.png'] + ['ort/' + name for name in RUNTIME['files']]
+                  + [part for model in config['models'] for part in model['parts']])
     config['version'] = hashlib.sha256(json.dumps([config, [checksum(out / name) for name in kept]], sort_keys=True).encode()).hexdigest()[:12]
     config['files'] = ['./', 'config.json'] + kept
     with open(out / 'config.json', 'w', encoding='utf-8') as f:

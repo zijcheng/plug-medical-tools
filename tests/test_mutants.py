@@ -138,6 +138,8 @@ MUTANTS = [
     ('offline.py', "twin.predict, twin.limits = runner, None", "twin, twin.predict = tool, runner", 'test_offline.py', "the export replaces the tool's own limits and network"),
     ('offline.py', "png=base64.b64encode(buffer.getvalue()).decode('ascii')", "png=base64.b64encode(buffer.getvalue()).decode('ascii'), id='v0.png'", 'test_offline.py',
      'more than the made-up images goes into the examples of the app'),
+    ('offline.py', "whole['parts'].append('%s.part%03d' % (path.name, len(whole['parts'])))", "whole['parts'].insert(0, '%s.part%03d' % (path.name, len(whole['parts'])))", 'test_offline.py',
+     'the parts of a large network are named in another order than they are cut'),
     ('web/core.js', "if (limits[0] !== null && high <= limits[0]) out = 'absent';", "if (limits[0] !== null && low <= limits[0]) out = 'absent';", 'test_offline.py', 'the phone rules out by the low end'),
     ('web/core.js', "const refer = Object.values(verdicts).includes('refer');", 'const refer = false;', 'test_offline.py', 'the phone reports a case outside its limits'),
     ('web/core.js', 'const ends = by === \'interval\' ? [low, high] : [p, p];', 'const ends = [p, p];', 'test_offline.py', 'the phone holds the probability against limits set by the interval'),
