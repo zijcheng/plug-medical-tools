@@ -20,7 +20,8 @@ The loader is called as loader(checkpoint, **loader_args) (without the checkpoin
     a function: the case's input -> probabilities                   -> used as it is (no torch needed)
     a dict {'model': either of the two, 'preprocess': ..., 'autocast': ..., 'activation': ...}    to set those from code
 Further keys: input (the field of the case the tool reads, default image), mc_dropout, autocast (bf16 | fp16), device,
-by, trained_on, version, python_path (folders to import the loader from), notes (free text).
+by, trained_on, version, python_path (folders to import the loader from), notes (free text), offline (the preprocessing
+as the phone can do it, for `medgemma-tools offline`: offline.py).
 
 Paths are taken from the card's folder unless they start at the root; write them with / on every system. The version
 of the network is, unless the card names one, the checksum of the checkpoint file: limits made from other weights are
@@ -39,7 +40,7 @@ from pathlib import Path
 from .tool import ClassifierTool
 
 KEYS = {'name', 'description', 'modality', 'labels', 'exclude', 'report', 'input', 'loader', 'checkpoint', 'loader_args', 'samples', 'activation',
-        'preprocess', 'mc_dropout', 'autocast', 'device', 'limits', 'by', 'trained_on', 'version', 'missed', 'false_alarm', 'python_path', 'notes'}
+        'preprocess', 'mc_dropout', 'autocast', 'device', 'limits', 'by', 'trained_on', 'version', 'missed', 'false_alarm', 'python_path', 'notes', 'offline'}
 REQUIRED = ('name', 'description', 'labels', 'loader')
 
 

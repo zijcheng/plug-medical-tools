@@ -7,6 +7,7 @@
     medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
     medgemma-tools phone --tool card.yaml                              a page for a phone in the same network: the agent reads on this machine (phone.py)
     medgemma-tools serve --tool card.yaml --public-url https://...     the tools as an MCP server, for Claude to call (mcp_server.py)
+    medgemma-tools offline card.yaml --cases validation.csv --out app  the tool as a web app that runs on the phone itself, without a network (offline.py)
 
 --tool can be given several times: the model then has several tools for a case.
 --llm medgemma (default; runs on an NVIDIA card, the GPU of a Mac, or slowly on the CPU), mock (no model: for trying the
@@ -123,6 +124,36 @@ def serve(a):
     serve_tools(tools, a.host, a.port, a.public_url, a.key, show_image=a.show_image, require_validated=a.require_validated)
 
 
+def offline(a):
+    from . import offline as O
+    if a.card:
+        if not a.cases:
+            raise SystemExit('offline: --cases, the validation cases the limits of the app are set on')
+        tool = tool_from_card(a.card, load_limits=False)         # the app's limits are set anew, on what the phone runs
+        card = tool.card
+        if not card.get('offline'):
+            raise SystemExit('%s: add `offline:` with the preprocessing as the phone can do it, e.g.\n  offline:\n    size: 224\n    colour: rgb\n'
+                             '    mean: [0.485, 0.456, 0.406]\n    std: [0.229, 0.224, 0.225]' % card['file'])
+        try:
+            made = O.export(tool, read_cases(a.cases, [tool]), a.out, card['offline'], runtime=a.runtime,
+                            missed=card.get('missed', 0.05) if a.missed is None else a.missed,
+                            false_alarm=card.get('false_alarm', 0.05) if a.false_alarm is None else a.false_alarm, delta=a.delta)
+        except ValueError as problem:
+            raise SystemExit(str(problem))
+        for finding, one in made['limits']['findings'].items():
+            t_out, t_in = one['limits'][made['tool'].by]
+            print('  %-28s absent up to %s, present from %s%s' % (finding, 'never' if t_out is None else '%.3f' % t_out, 'never' if t_in is None else '%.3f' % t_in,
+                                                                 '   (%s)' % one['problem'] if one.get('problem') else ''))
+        print('Show it with: medgemma-tools offline --out %s --serve' % a.out)
+    elif not a.serve:
+        raise SystemExit('offline: a card to make the app from, or --serve to show the one in --out')
+    if a.serve:
+        try:
+            O.serve(a.out, a.host, a.port)
+        except ValueError as problem:
+            raise SystemExit(str(problem))
+
+
 def evaluate(a):
     agent = make_agent(a)
     records = agent.run_dataset(read_cases(a.cases, agent.tools), out=a.out)
@@ -171,6 +202,19 @@ def main(argv=None):
     p.add_argument('--delta', type=float, default=0.05, help='allowed chance that the limits do not hold')
     p.add_argument('--out', help='where to write the limits (default: the place the card names, else next to the card)')
     p.set_defaults(do=calibrate)
+
+    p = sub.add_parser('offline', help='the tool as a web app that runs on the phone itself, without a network')
+    p.add_argument('card', nargs='?', help='the tool card; without it, --serve shows the app that is in --out already')
+    p.add_argument('--cases', help='a .csv file of validation cases: the limits of the app are set on them, run through what the phone runs')
+    p.add_argument('--out', required=True, help='the folder of the app')
+    p.add_argument('--missed', type=float, help='allowed share of the cases with a finding that are reported as absent (default: the card, else 0.05)')
+    p.add_argument('--false-alarm', type=float, help='allowed share of the cases without it that are reported as present (default: the card, else 0.05)')
+    p.add_argument('--delta', type=float, default=0.05, help='allowed chance that the limits do not hold')
+    p.add_argument('--runtime', help='a copy of the archive of onnxruntime-web, where this machine cannot fetch it from the npm registry')
+    p.add_argument('--serve', action='store_true', help='show the app on this machine, to try it and to hand it to a phone')
+    p.add_argument('--host', default='127.0.0.1')
+    p.add_argument('--port', type=int, default=8000)
+    p.set_defaults(do=offline)
 
     p = sub.add_parser('evaluate', help='a set of cases through the agent, scored')
     agent_options(p)

@@ -12,7 +12,7 @@ which cases may go out without a doctor.
     result['action']                              # 'report' or 'refer'
 
 On a phone: medgemma_tools.phone is a page that sends its images to this pipeline; medgemma_tools.mcp_server gives the same
-tools to Claude to call.
+tools to Claude to call; medgemma_tools.offline makes a tool a web app that runs on the phone itself, without a network.
 
 Research software. Not a medical device, and not for use in the care of patients.
 """

@@ -10,5 +10,11 @@ preprocess: model:to_tensor
 samples: 20                                 # passes per case ...
 mc_dropout: true                            # ... that differ because dropout stays on
 
+offline:                                    # for `medgemma-tools offline`: what to_tensor does, as the phone can do it
+  size: 32
+  colour: grey
+  mean: 0.5                                 # (x / 255 - 0.5) * 4
+  std: 0.25
+
 missed: 0.05                                # allowed: 5 % of the cases with a spot reported as free of it
 false_alarm: 0.05                           #          5 % of the cases without one reported as having it

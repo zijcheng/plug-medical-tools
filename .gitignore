@@ -47,3 +47,6 @@ data/
 # macOS and Windows leave these behind
 .DS_Store
 Thumbs.db
+
+# the folder the README makes with `medgemma-tools offline --out app`: it holds the weights
+/app/

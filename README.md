@@ -215,6 +215,69 @@ It has been run against the MCP client of the `mcp` package, and the button and 
 MCP Apps library in a browser the size of a phone; not yet from the Claude apps themselves. It needs Python 3.10 or
 newer and version 2 of `mcp`.
 
+## On the phone itself, without a network
+
+The classifier and its validated rule as a web app: the phone runs the network itself, and after the first visit it
+needs neither a network nor your machine. Nothing is taken from an app store. MedGemma 2 is not part of it (it is too
+large for a phone's browser): the validated rule alone decides, so a case is reported only when every finding is inside
+its limits, and every other case is referred to a doctor.
+
+```bash
+pip install -e ".[offline]"
+python examples/card/make_cases.py        # the example tool: made-up images and a small trained network
+medgemma-tools offline examples/card/tool.yaml --cases examples/card/cases/validation.csv --out app
+medgemma-tools offline --out app --serve
+```
+
+The first command makes the folder `app`; the second shows it at `http://localhost:8000/`, which is enough to try it in
+a browser on the same machine. A phone keeps an app only from an `https` address:
+
+1. While `--serve` runs, give it such an address with a tunnel on the same machine, for example
+   `cloudflared tunnel --url http://localhost:8000`.
+2. Open the address the tunnel prints in Safari on the iPhone, then Share, **Add to Home Screen**.
+3. Open it from the Home Screen once while the tunnel still runs, and wait until the page says "Kept on this device".
+   From then on it opens without a network: stop the tunnel and `--serve`.
+
+A card of your own needs one more entry, because Python preprocessing cannot run on a phone. It declares the
+preprocessing in the one form the phone can do: scaled to 0..1, resized (antialiased bilinear), then `(x - mean) / std`.
+
+```yaml
+offline:
+  size: 224                           # the side the network takes, or [height, width]
+  colour: rgb                         # rgb or grey
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+```
+
+What the export does so that the phone gives what your machine gives:
+
+- **The randomness is moved with the network.** Dropout that is left on, and weights that are drawn at every pass
+  (`GaussianWeights`, or a posterior kept as a precision next to every weight, as in variational continual learning),
+  are written into the ONNX file as random draws. A plain conversion freezes both: every pass then agrees and the
+  interval collapses, with no error. The export compares the passes of the file with the passes of the network and
+  refuses a file that does not match.
+- **The declared preprocessing is checked** against the tool's own on the validation cases; a declaration that gives
+  other numbers is refused.
+- **The limits are set anew**, on the validation cases run through exactly what the phone runs. They are the app's
+  own; the limits of the card are not touched.
+- **The phone checks itself** at its first start: made-up images through the whole chain, and the rule and the result
+  card on fixed numbers. A phone that computes something else reads nothing.
+
+- **The image stays on the phone.** The page may fetch only its own files and sends nothing.
+- **The folder holds the weights.** Whoever can open its address can copy them: a tunnel's address is public for as
+  long as the tunnel runs. No validation image goes into the folder.
+- **What the phone cannot do:** anything before the network other than the declared steps (a crop to the organ, a
+  segmentation), and images that are not 8-bit PNG or JPEG. A JPEG is decoded by the phone's own decoder, whose pixels
+  can differ from your machine's by a grey level or two.
+- **Size and speed** are those of the network: the folder is the ONNX file plus 15 MB for the runtime
+  ([onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web), fetched from the npm registry at the export and
+  checked against its checksum; `--runtime` takes a copy where the machine has no network). Every pass is one run of
+  the network on the phone's processor.
+
+It has been run with small networks (dropout, drawn weights, an ensemble) in a browser the size of a phone, with the
+network cut after the first visit; not yet on an iPhone, and not yet with a network of the size of a vision
+transformer. From Python: `from medgemma_tools.offline import export`.
+
 ## Command line
 
 ```bash
@@ -224,8 +287,9 @@ medgemma-tools run       --tool examples/card/tool.yaml --image examples/card/ca
 medgemma-tools evaluate  --tool examples/card/tool.yaml --cases examples/card/cases/test.csv --out results.jsonl --llm mock
 ```
 
-Leave out `--llm mock` to run MedGemma 2. `medgemma-tools phone` and `medgemma-tools serve` are above
-([on a phone](#on-a-phone), [from Claude](#from-claude-on-a-phone)), and `medgemma-tools --help` lists the rest.
+Leave out `--llm mock` to run MedGemma 2. `medgemma-tools phone`, `medgemma-tools serve` and `medgemma-tools offline`
+are above ([on a phone](#on-a-phone), [from Claude](#from-claude-on-a-phone),
+[on the phone itself](#on-the-phone-itself-without-a-network)), and `medgemma-tools --help` lists the rest.
 
 ## Examples
 
@@ -240,7 +304,7 @@ Leave out `--llm mock` to run MedGemma 2. `medgemma-tools phone` and `medgemma-t
 ## Tests
 
 ```bash
-pip install -e ".[test,torch,mcp]"   # leave out mcp on Python 3.9: its tests are then skipped
+pip install -e ".[test,torch,mcp,offline]"   # leave out mcp and offline on Python 3.9: their tests are then skipped
 pytest                          # offline, on a CPU
 pytest -m "not mutation"        # the quick part
 ```

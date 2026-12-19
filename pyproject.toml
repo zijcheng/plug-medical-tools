@@ -29,6 +29,9 @@ torch = ["torch>=2.0"]
 medgemma = ["torch>=2.6", "transformers>=5.27", "accelerate>=1.0"]
 # the tools as an MCP server, for Claude to call (medgemma-tools serve). Version 2 of mcp, which needs Python 3.10 or newer; this is the one it was run with.
 mcp = ["mcp>=2.3"]
+# a tool as a web app that runs on the phone itself (medgemma-tools offline): the network is written as ONNX and run here as the phone runs it.
+# The versions are the ones it was run with.
+offline = ["torch>=2.6", "onnx>=1.17", "onnxscript>=0.2", "onnxruntime>=1.20"]
 test = ["pytest>=7"]
 
 [project.urls]
@@ -40,6 +43,9 @@ medgemma-tools = "medgemma_tools.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+medgemma_tools = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

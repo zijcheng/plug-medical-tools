@@ -122,6 +122,37 @@ MUTANTS = [
     ('phone.py', "elif path.startswith(home + '/case/'):", "elif '/case/' in path:", 'test_phone.py', 'a result is shown without the key'),
     ('phone.py', 'check_key(key, 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
     ('phone.py', "'The image could not be read', case['error'], label", "'The image could not be read', '', label", 'test_phone.py', 'a failed case does not say why'),
+    # the app that runs on the phone itself
+    ('offline.py', "setattr(parent, name, Mask(layer.p, not isinstance(layer, dropout.Dropout)))", 'pass', 'test_offline.py',
+     'dropout is exported as the layer, which the runtime switches off: every pass agrees'),
+    ('offline.py', "named[name] + torch.randn_like(named[name]) * getattr(self, 'std_%d' % i)", 'named[name]', 'test_offline.py', 'the weights are exported at their trained values, without their spread'),
+    ('offline.py', 'entry[1] if len(entry) == 2 else entry[-1].rsqrt()', 'entry[1]', 'test_offline.py', "a posterior's h is taken for the spread of its weights"),
+    ('offline.py', 'narrow, wide = (sd[1] < 0.7 * sd[0] - 1e-4).any(), (sd[1] > sd[0] / 0.7 + 1e-4).any()', 'narrow, wide = False, False', 'test_offline.py',
+     'a file whose passes all agree is taken for the network'),
+    ('offline.py', '        if np.abs(there - here).max() > 1e-3:', '        if False:', 'test_offline.py', 'the file of another network is taken for this one'),
+    ('offline.py', 'if own.shape != x.shape or np.abs(own - x).max() > 1e-3:', 'if False:', 'test_offline.py', 'the phone prepares images otherwise than the tool was validated on'),
+    ('offline.py', "action = 'refer' if 'refer' in verdicts.values() else 'report'", "action = 'report'", 'test_offline.py', 'the rule alone reports a case outside its limits'),
+    ('offline.py', '    if not tool.validated:\n        raise', '    if False:\n        raise', 'test_offline.py', 'limits set by hand decide alone'),
+    ('offline.py', 'image = ImageOps.exif_transpose(as_image(image))', 'image = as_image(image)', 'test_offline.py', "validated on photographs lying on their side, which the phone turns upright"),
+    ('offline.py', "if hashlib.sha512(data).hexdigest() != RUNTIME['sha512']:", 'if False:', 'test_offline.py', 'any archive is taken for the runtime'),
+    ('offline.py', "twin.predict, twin.limits = runner, None", "twin, twin.predict = tool, runner", 'test_offline.py', "the export replaces the tool's own limits and network"),
+    ('offline.py', "png=base64.b64encode(buffer.getvalue()).decode('ascii')", "png=base64.b64encode(buffer.getvalue()).decode('ascii'), id='v0.png'", 'test_offline.py',
+     'more than the made-up images goes into the examples of the app'),
+    ('web/core.js', "if (limits[0] !== null && high <= limits[0]) out = 'absent';", "if (limits[0] !== null && low <= limits[0]) out = 'absent';", 'test_offline.py', 'the phone rules out by the low end'),
+    ('web/core.js', "const refer = Object.values(verdicts).includes('refer');", 'const refer = false;', 'test_offline.py', 'the phone reports a case outside its limits'),
+    ('web/core.js', 'const ends = by === \'interval\' ? [low, high] : [p, p];', 'const ends = [p, p];', 'test_offline.py', 'the phone holds the probability against limits set by the interval'),
+    ('web/core.js', "const p = recalibrate(raw.p, how.recalibration), low = recalibrate(raw.low, how.recalibration), high = recalibrate(raw.high, how.recalibration);",
+     'const p = raw.p, low = raw.low, high = raw.high;', 'test_offline.py', 'the phone leaves the recalibration out'),
+    ('web/core.js', "if (by === 'interval' && limits.samples !== samples.length) {", 'if (false) {', 'test_offline.py', 'the phone holds an interval of other passes against the limits'),
+    ('web/core.js', "row.some(v => !(v >= 0 && v <= 1))", 'false', 'test_offline.py', 'the phone takes logits for probabilities'),
+    ('web/core.js', 'Math.max(0, 1 - Math.abs((j - centre + 0.5) / support))', 'Math.max(0, 1 - Math.abs((j - centre) / support))', 'test_offline.py', 'the phone resizes half a pixel off'),
+    ('web/core.js', "(rgba[at] * 19595 + rgba[at + 1] * 38470 + rgba[at + 2] * 7471 + 32768) >>> 16", 'rgba[at + 1]', 'test_offline.py', 'the phone takes the green channel for grey'),
+    ('web/core.js', "if (agree && n > 1 && Math.pow(one.mode, n - 1) < 1e-6) return", 'if (false) return', 'test_offline.py', 'a phone whose runtime froze the randomness reads on'),
+    ('web/core.js', "if (agree && n > 1 && Math.pow(one.mode, n - 1) < 1e-6) return", 'if (agree && n > 1) return', 'test_offline.py',
+     'a phone is refused for passes that agree by chance'),
+    ('web/core.js', "if (Math.abs(sum - one.sum) > 1e-4 * x.length) return", 'if (false) return', 'test_offline.py', 'a phone that changes pixels between the ones looked at reads on'),
+    ('web/core.js', "if (!same(result, expected, 1e-9)) return", 'if (false) return', 'test_offline.py', "a phone with another rule than the export's reads on"),
+    ('web/core.js', "if (Math.abs(x[one.at[i]] - one.values[i]) > 1e-4) return", 'if (false) return', 'test_offline.py', 'a phone that prepares images differently reads on'),
 ]
 
 
@@ -147,8 +178,13 @@ def suite_passes(tmp_path, test_file):
 
 
 def needs_torch(test_file):
-    if test_file.split('::')[0] in ('test_torch.py', 'test_devices.py'):
+    if test_file.split('::')[0] in ('test_torch.py', 'test_devices.py', 'test_offline.py'):
         pytest.importorskip('torch')
+    if test_file == 'test_offline.py':                           # skipped tests catch nothing: the wrong versions would all seem to survive
+        pytest.importorskip('onnxruntime')
+        pytest.importorskip('onnxscript')
+        if shutil.which('node') is None:
+            pytest.skip('node is not installed: the arithmetic of the phone is not run')
 
 
 @pytest.mark.mutation
