@@ -152,10 +152,12 @@ text in a terminal. `result_card(result)` gives the card as HTML for a page of y
 The phone as screen and camera, the pipeline unchanged on your machine:
 
 ```bash
-medgemma-tools phone --tool tool.yaml
+python examples/card/make_cases.py        # the example tool: made-up images and a small trained network
+medgemma-tools calibrate examples/card/tool.yaml --cases examples/card/cases/validation.csv
+medgemma-tools phone --tool examples/card/tool.yaml --llm mock
 ```
 
-`tool.yaml` is a card of yours, [calibrated](#command-line); `--llm mock` tries it without the model. It prints an
+Leave out `--llm mock` to run MedGemma 2, and put a card of your own in the place of the example. It prints an
 address. Open it on a phone in the same network as the machine (the same Wi-Fi), choose or take a picture, and the page
 shows the result card when the agent has read it: MedGemma 2 calls the tool and decides, the guard has the last word,
 as with `medgemma-tools run`. From Python: `from medgemma_tools.phone import serve`, then
