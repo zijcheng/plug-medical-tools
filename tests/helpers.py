@@ -1,5 +1,8 @@
 """Tools and model answers whose results can be worked out by hand."""
+import io
+
 import numpy as np
+from PIL import Image
 
 from medgemma_tools import ClassifierTool
 
@@ -24,6 +27,28 @@ def toy_tool(name='classify', labels=('DR',), limits=(0.20, 0.71), **options):
 # two passes each: the mean is 0.93, 0.03 and 0.18. At the 95 % level the interval of two passes a < b is [a + 0.025 (b - a), b - 0.025 (b - a)]:
 # [0.9015, 0.9585], [0.0205, 0.0395] and [0.0565, 0.3035]
 SURE_ILL, SURE_HEALTHY, UNSURE = np.array([[0.90], [0.96]]), np.array([[0.02], [0.04]]), np.array([[0.05], [0.31]])
+
+
+# A tool with a network, for cases that bring an image and nothing else (the MCP server, the page for a phone): the brightness of the image,
+# in two passes 0.01 below and above it. Their 95 % interval reaches 0.0095 to each side of the mean. With the limits above:
+#     brightness 230: 0.902, interval [0.892, 0.911]: present        128: 0.502: a doctor reads        10: 0.039, interval [0.030, 0.049]: absent
+BRIGHT, MIDDLE, DARK = 230, 128, 10
+
+
+def brightness_tool(name='classify_lesion', finding='lesion', limits=(0.20, 0.71), **options):
+    def predict(image):
+        p = np.asarray(image.convert('L')).mean() / 255
+        return [[p - 0.01], [p + 0.01]]
+    tool = ClassifierTool(predict, name, 'Reads one photograph of the skin.', [finding], **dict(dict(modality='photograph of the skin'), **options))
+    if limits:
+        tool.use_limits(limits_for(tool, limits))
+    return tool
+
+
+def png(brightness, size=(8, 8), **how):
+    buffer = io.BytesIO()
+    Image.new('L', size, brightness).save(buffer, 'PNG', **how)
+    return buffer.getvalue()
 
 
 def call(name, **arguments):

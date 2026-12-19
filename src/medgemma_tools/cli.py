@@ -5,6 +5,7 @@
     medgemma-tools evaluate --tool card.yaml --cases test.csv --out results.jsonl      a set of cases through the agent, scored
     medgemma-tools score results.jsonl                                 the scores of a finished run again
     medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
+    medgemma-tools phone --tool card.yaml                              a page for a phone in the same network: the agent reads on this machine (phone.py)
     medgemma-tools serve --tool card.yaml --public-url https://...     the tools as an MCP server, for Claude to call (mcp_server.py)
 
 --tool can be given several times: the model then has several tools for a case.
@@ -111,6 +112,11 @@ def calibrate(a):
     print('written to %s' % out)
 
 
+def phone(a):
+    from .phone import serve as serve_page
+    serve_page(make_agent(a), a.host, a.port, a.key)
+
+
 def serve(a):
     from .mcp_server import serve as serve_tools
     tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
@@ -180,6 +186,13 @@ def main(argv=None):
     p.add_argument('first')
     p.add_argument('second')
     p.set_defaults(do=lambda a: print('\n'.join(E.compare(E.read(a.first), E.read(a.second)))))
+
+    p = sub.add_parser('phone', help='a page for a phone in the same network: the agent reads its images on this machine')
+    agent_options(p)
+    p.add_argument('--host', default='0.0.0.0', help='where to listen: 0.0.0.0 (default) is every network this machine is in, 127.0.0.1 this machine alone')
+    p.add_argument('--port', type=int, default=8000)
+    p.add_argument('--key', help='the lock in the address of the page, 8 characters or more (default: a new one at every start)')
+    p.set_defaults(do=phone)
 
     p = sub.add_parser('serve', help='the tools as an MCP server, for Claude to call')
     p.add_argument('--tool', action='append', required=True, metavar='CARD', help='a tool card (.yaml or .json); give it again for further tools')

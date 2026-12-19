@@ -14,33 +14,13 @@ import threading
 import urllib.error
 import urllib.request
 
-import numpy as np
 import pytest
 from PIL import Image
 
-from helpers import limits_for
+from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, limits_for, png
 from medgemma_tools import ClassifierTool
 from medgemma_tools import mcp_server as M
 from medgemma_tools.agent import DECISION
-
-BRIGHT, MIDDLE, DARK = 230, 128, 10
-
-
-def brightness_tool(name='classify_lesion', finding='lesion', limits=(0.20, 0.71), **options):
-    def predict(image):
-        p = np.asarray(image.convert('L')).mean() / 255
-        return [[p - 0.01], [p + 0.01]]
-    tool = ClassifierTool(predict, name, 'Reads one photograph of the skin.', [finding], **dict(dict(modality='photograph of the skin'), **options))
-    if limits:
-        tool.use_limits(limits_for(tool, limits))
-    return tool
-
-
-def png(brightness, size=(8, 8), **how):
-    buffer = io.BytesIO()
-    Image.new('L', size, brightness).save(buffer, 'PNG', **how)
-    return buffer.getvalue()
-
 
 def final(case_id, present=(), absent=(), action='final_diagnosis'):
     return dict(case_id=case_id, action=action, findings_present=list(present), findings_absent=list(absent), reason='Probability as the tool gives it.')

@@ -105,11 +105,20 @@ MUTANTS = [
     ('mcp_server.py', "show = self.show_image and not case['shown']", "show = not case['shown']", 'test_mcp_server.py', 'the image is sent to Claude without being asked to'),
     ('mcp_server.py', "case['image'] = None                                             # the picture", "pass                                             # the picture",
      'test_mcp_server.py', 'the image is kept after the decision'),
-    ('mcp_server.py', 'return ImageOps.exif_transpose(image)', 'return image', 'test_mcp_server.py', 'a photograph is read lying on its side'),
+    ('pages.py', 'return ImageOps.exif_transpose(image)', 'return image', 'test_mcp_server.py', 'a photograph is read lying on its side'),
     ('mcp_server.py', "if now - c['began'] > self.keep]", 'if False]', 'test_mcp_server.py', 'cases are never forgotten'),
     ('mcp_server.py', "case = self.cases.get(str(arguments.get('case_id')))", 'case = next(iter(self.cases.values()), None)', 'test_mcp_server.py', 'a call is answered with whatever case there is'),
     ('mcp_server.py', "streamable_http_path='/%s/mcp' % check_key(key)", "streamable_http_path='/mcp'", 'test_mcp_server.py', 'the connector answers without its key'),
-    ('mcp_server.py', "e(head[0]), e(head[1]), more)", "e(head[0]), head[1], more)", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
+    ('pages.py', "e(case), e(headline), e(text), more)", "e(case), e(headline), text, more)", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
+    # the page for a phone
+    ('phone.py', "case['result'], case['error'], case['image'] = result, error, None", "case['result'], case['error'], case['image'] = result, error, image",
+     'test_phone.py', 'the image is kept after it has been read'),
+    ('phone.py', "if k not in ('messages', 'raw')}", 'if k not in ()}', 'test_phone.py', 'the conversation, which holds the image, is kept'),
+    ('phone.py', "            except Exception as failed:", "            except ZeroDivisionError as failed:", 'test_phone.py', 'a case the agent fails on stops the reading of all that follow'),
+    ('phone.py', "            if self.where() != home + '/':\n                return self.answer(404, 'Not found.')\n", '', 'test_phone.py', 'an image is taken in without the key'),
+    ('phone.py', "elif path.startswith(home + '/case/'):", "elif '/case/' in path:", 'test_phone.py', 'a result is shown without the key'),
+    ('phone.py', 'check_key(key, 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
+    ('phone.py', "'The image could not be read', case['error'], label", "'The image could not be read', '', label", 'test_phone.py', 'a failed case does not say why'),
 ]
 
 

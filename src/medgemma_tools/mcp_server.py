@@ -35,20 +35,16 @@ submit_decision returns and the case's page shows.
 Needs the mcp package, version 2 (Python 3.10 or newer): pip install "medgemma-tools[mcp]"
 """
 import base64
-import html
 import io
 import json
 import os
-import re
 import secrets
 import threading
 import time
-import warnings
 
 from .agent import DECISION, Agent, check_decision
-from .display import STYLE, headline, result_card, result_text, thumbnail
-
-MAX_BYTES = 20 << 20                                 # an upload larger than this is refused
+from .display import headline, result_card, result_text
+from .pages import HEADERS, MAX_BYTES, PICK, check_key, notice, open_image, page, small_copy
 
 NEW_CASE = ('Start a case. Returns its case_id and the address of a page where the user puts the image themselves: an image in the '
             'conversation does not reach the tools. Call it first, give the user the address, and go on when they say the image is there.')
@@ -68,53 +64,6 @@ Research software. Not a medical device, and not for use in the care of patients
 BLIND = ('', 'You are not shown the image, only what the tools measured.')
 SEEING = (' unless the image speaks against it', 'The image comes with the first tool\'s answer. Choose doctor_reads also when it is of poor quality, '
           'when it shows something the tools do not cover, or when what you see disagrees with a tool.')
-
-PAGE_STYLE = """
-html { color-scheme: light dark; }
-body { margin: 0; padding: 1rem; display: flex; justify-content: center; }
-.mgt-card { width: 100%; }
-.mgt-card .mgt-button { display: block; width: 100%; padding: 0.75rem 1rem; border: 0; border-radius: 10px; background: var(--mgt-label);
-  color: var(--mgt-bg); font: inherit; font-weight: 600; cursor: pointer; }
-.mgt-card .mgt-button:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
-.mgt-card .mgt-said { margin-top: 0.5rem; min-height: 1.125rem; }
-"""
-PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-        '<title>%s</title><style>%s</style></head><body>%s</body></html>')
-PICK = """<div class="mgt-finding"><input type="file" accept="image/*" id="file" hidden>
-<button type="button" class="mgt-button" id="pick">%s</button><div class="mgt-note mgt-said" id="said" role="status" aria-live="polite"></div></div>
-<script>
-const file = document.getElementById('file'), said = document.getElementById('said');
-document.getElementById('pick').onclick = () => file.click();
-file.onchange = async () => {
-  if (!file.files.length) return;
-  said.textContent = 'Sending the image ...';
-  try {
-    const answer = await fetch(location.href, {method: 'PUT', body: file.files[0]});
-    if (answer.ok) location.reload(); else said.textContent = await answer.text();
-  } catch (error) { said.textContent = 'The image could not be sent. Try again.'; }
-};
-</script>"""
-
-
-def open_image(data):
-    """the bytes of an upload as a PIL image, turned the way its camera held it; ValueError if they are no image"""
-    from PIL import Image, ImageOps
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter('error', Image.DecompressionBombWarning)       # a small file that unfolds to an enormous picture
-            image = Image.open(io.BytesIO(data))
-            image.load()
-            # A phone stores a photograph as the sensor lay and notes how it was held. The tool reads the picture as the user saw it.
-            return ImageOps.exif_transpose(image)
-    except Exception:
-        raise ValueError('This is no image the server can open. PNG and JPEG are safe choices.') from None
-
-
-def small_copy(image, side):
-    copy = image.convert('RGB')
-    copy.thumbnail((side, side))
-    return copy
-
 
 def picture(image, side=1024):
     """a copy of the image for Claude to look at: JPEG, at most `side` pixels a side (the tools read the image itself)"""
@@ -233,27 +182,21 @@ class Desk:
     # ------------------------------------------------------------------ the page of a case
     def page(self, case_id):
         """(the page of a case as HTML, found or not). Before the image: where to put it; after the decision: the result card."""
-        e = html.escape
         with self.lock:
             self.forget()
             case = self.cases.get(case_id)
             if case is None:
-                head, more = ('No such case', 'A case is kept for %d minutes. Ask Claude for a new one.' % round(self.keep / 60)), ''
-            elif case['result'] is not None:
-                return PAGE % ('Case %s' % e(case['id']), PAGE_STYLE, result_card(case['result'], image=case['thumb'])), True
-            elif case['answers']:
+                return page('No such case', notice('No such case', 'A case is kept for %d minutes. Ask Claude for a new one.' % round(self.keep / 60))), False
+            if case['result'] is not None:
+                return page('Case %s' % case['id'], result_card(case['result'], image=case['thumb'])), True
+            if case['answers']:
                 head, more = ('The image has been examined', 'Claude has the numbers and has not handed in its decision yet. Come back when it has.'), ''
             elif case['image'] is not None:
                 head, more = ('The image is here', 'Go back to Claude and say so.'), PICK % 'Choose another image'
             else:
                 where = 'It goes to this server; Claude is %s.' % ('sent a copy to look at' if self.show_image else 'told the numbers, not shown the picture')
                 head, more = ('Put the image here', 'One %s. %s' % (', '.join(sorted({t.modality for t in self.agent.tools})), where)), PICK % 'Choose the image'
-            thumb = thumbnail(case['thumb']) if case and case['thumb'] is not None else ''
-            card = ('<div class="mgt-card" role="group" aria-label="%s"><div class="mgt-head">%s<div><div class="mgt-case">%s</div>'
-                    '<div class="mgt-status"><span>%s</span></div><div class="mgt-why">%s</div></div></div>%s'
-                    '<div class="mgt-foot"><p>Research software. Not a medical device.</p></div></div>') % (
-                e(head[0], quote=True), thumb, e('Case %s' % case['id']) if case else '', e(head[0]), e(head[1]), more)
-            return PAGE % (e(head[0]), STYLE + PAGE_STYLE, card), case is not None
+            return page(head[0], notice(head[0], head[1], 'Case %s' % case['id'], case['thumb'], more)), True
 
 
 # ------------------------------------------------------------------------------------- MCP and the web
@@ -288,17 +231,6 @@ def protocol(desk):
         return T.CallToolResult(content=content, is_error='error' in answer)
 
     return Server('medgemma-tools', version=__version__, instructions=desk.instructions(), on_list_tools=list_tools, on_call_tool=call_tool)
-
-
-# Nothing but the page itself: no script, style, picture or request to anywhere else. A page is not kept by a browser or a proxy.
-HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-           'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'"}
-
-
-def check_key(key):
-    if not re.fullmatch(r'[A-Za-z0-9_-]{16,}', key or ''):
-        raise ValueError('the key is part of an address and its only lock: 16 or more of the characters A-Z a-z 0-9 _ -')
-    return key
 
 
 def application(desk, key):

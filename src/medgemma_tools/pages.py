@@ -1,0 +1,92 @@
+"""The pages a phone is shown: where an image is put, what a case is waiting for, the result card. And the uploads they
+send. Shared by the MCP server (mcp_server.py) and the page for a phone (phone.py).
+
+Like the card, a page needs nothing but the standard library and loads nothing from anywhere: no fonts, scripts or
+pictures of another address. It is not kept by a browser or a proxy, and it follows the system's light or dark.
+"""
+import html
+import io
+import re
+import warnings
+
+from .display import STYLE, thumbnail
+
+MAX_BYTES = 20 << 20                                 # an upload larger than this is refused
+
+PAGE_STYLE = """
+html { color-scheme: light dark; }
+body { margin: 0; padding: 1rem; }
+main { max-width: 27.5rem; margin: 0 auto; }
+.mgt-card { width: 100%; }
+.mgt-card .mgt-button { display: block; width: 100%; padding: 0.75rem 1rem; border: 0; border-radius: 10px; background: var(--mgt-label);
+  color: var(--mgt-bg); font: inherit; font-weight: 600; cursor: pointer; }
+.mgt-card .mgt-button:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
+.mgt-card .mgt-said { margin-top: 0.5rem; min-height: 1.125rem; }
+.mgt-next { display: block; padding: 0.75rem; text-align: center; color: LinkText; font: 1.0625rem/1.375rem -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+"""
+PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">%s'
+        '<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>')
+
+# The button that sends an image to the address of the page it stands on. The answer names the page to go to (Location), or this one is drawn anew.
+PICK = """<div class="mgt-finding"><input type="file" accept="image/*" id="file" hidden>
+<button type="button" class="mgt-button" id="pick">%s</button><div class="mgt-note mgt-said" id="said" role="status" aria-live="polite"></div></div>
+<script>
+const file = document.getElementById('file'), said = document.getElementById('said');
+document.getElementById('pick').onclick = () => file.click();
+file.onchange = async () => {
+  if (!file.files.length) return;
+  said.textContent = 'Sending the image ...';
+  try {
+    const answer = await fetch(location.href, {method: 'PUT', body: file.files[0]});
+    if (!answer.ok) said.textContent = await answer.text();
+    else if (answer.headers.get('Location')) location.assign(answer.headers.get('Location'));
+    else location.reload();
+  } catch (error) { said.textContent = 'The image could not be sent. Try again.'; }
+};
+</script>"""
+
+# Nothing but the page itself: no script, style, picture or request to anywhere else. A page is not kept by a browser or a proxy.
+HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+           'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'"}
+
+
+def open_image(data):
+    """the bytes of an upload as a PIL image, turned the way its camera held it; ValueError if they are no image"""
+    from PIL import Image, ImageOps
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)       # a small file that unfolds to an enormous picture
+            image = Image.open(io.BytesIO(data))
+            image.load()
+            # A phone stores a photograph as the sensor lay and notes how it was held. The tool reads the picture as the user saw it.
+            return ImageOps.exif_transpose(image)
+    except Exception:
+        raise ValueError('This is no image the server can open. PNG and JPEG are safe choices.') from None
+
+
+def small_copy(image, side):
+    copy = image.convert('RGB')
+    copy.thumbnail((side, side))
+    return copy
+
+
+def check_key(key, least=16):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{%d,}' % least, key or ''):
+        raise ValueError('the key is part of an address and its only lock: %d or more of the characters A-Z a-z 0-9 _ -' % least)
+    return key
+
+
+def page(title, body, refresh=None):
+    """a whole page around a body. refresh: seconds after which the browser asks for the page again (a case that is being read)"""
+    again = '<meta http-equiv="refresh" content="%d">' % refresh if refresh else ''
+    return PAGE % (again, html.escape(title), STYLE + PAGE_STYLE, body)
+
+
+def notice(headline, text, case='', thumb=None, more=''):
+    """A card that says where a case stands, in the look of the result card. headline, text and case are written as
+    text; thumb: the small copy of the image, or None; more: HTML to follow, e.g. PICK % 'Choose the image'."""
+    e = html.escape
+    return ('<div class="mgt-card" role="group" aria-label="%s"><div class="mgt-head">%s<div><div class="mgt-case">%s</div>'
+            '<div class="mgt-status"><span>%s</span></div><div class="mgt-why">%s</div></div></div>%s'
+            '<div class="mgt-foot"><p>Research software. Not a medical device.</p></div></div>') % (
+        e(headline, quote=True), thumbnail(thumb) if thumb is not None else '', e(case), e(headline), e(text), more)

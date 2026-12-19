@@ -147,6 +147,31 @@ population, and which errors are acceptable is a clinical decision: 5 % is a pla
 `show(result, image=image)` draws it as a card in a notebook, in light or dark as the system is, and prints it as
 text in a terminal. `result_card(result)` gives the card as HTML for a page of your own.
 
+## On a phone
+
+The phone as screen and camera, the pipeline unchanged on your machine:
+
+```bash
+medgemma-tools phone --tool tool.yaml
+```
+
+`tool.yaml` is a card of yours, [calibrated](#command-line); `--llm mock` tries it without the model. It prints an
+address. Open it on a phone in the same network as the machine (the same Wi-Fi), choose or take a picture, and the page
+shows the result card when the agent has read it: MedGemma 2 calls the tool and decides, the guard has the last word,
+as with `medgemma-tools run`. From Python: `from medgemma_tools.phone import serve`, then
+`serve(Agent(MedGemma(), [classify_pneumonia]))`.
+
+- **The image goes from the phone to your machine and no further.** It is held in memory, never written to a file,
+  and dropped when it has been read. Within the network it travels without https: use a network you trust.
+- **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
+  result are forgotten an hour after the image came.
+- **One image is read at a time**, in the order they came. The page waits and draws itself anew.
+- **The first start** may bring a question from macOS or Windows whether Python may accept connections. Allow it, or
+  the phone cannot reach the page.
+
+It needs nothing beyond the package. It has been run with the stand-in model and a browser the size of a phone, not
+yet with MedGemma 2 behind it or from a phone.
+
 ## From Claude, on a phone
 
 The same tools and the same guard with Claude in the place of MedGemma: the Claude app on a phone, the desktop app or
@@ -194,8 +219,8 @@ medgemma-tools run       --tool examples/card/tool.yaml --image examples/card/ca
 medgemma-tools evaluate  --tool examples/card/tool.yaml --cases examples/card/cases/test.csv --out results.jsonl --llm mock
 ```
 
-Leave out `--llm mock` to run MedGemma 2. `medgemma-tools serve` is [above](#from-claude-on-a-phone), and
-`medgemma-tools --help` lists the rest.
+Leave out `--llm mock` to run MedGemma 2. `medgemma-tools phone` and `medgemma-tools serve` are above
+([on a phone](#on-a-phone), [from Claude](#from-claude-on-a-phone)), and `medgemma-tools --help` lists the rest.
 
 ## Examples
 
