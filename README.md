@@ -192,15 +192,17 @@ then `serve([classify_pneumonia], public_url=...)`.
    host that has one. Start the tunnel first and give its address to `--public-url`.
 2. **The connector.** `serve` prints its address. Add it to Claude as a custom connector on claude.ai or in the
    desktop app (Settings, Connectors); the phone app then has it too.
-3. **A case.** Ask Claude to read an image. It gives you the address of a page, you put the image there, Claude calls
-   the tool and hands in its decision. The page then shows the outcome as a result card.
+3. **A case.** Ask Claude to read an image. A button appears in the conversation: choose the image, and Claude calls
+   the tool and hands in its decision. The result card appears in the conversation too. Where the app draws no button,
+   Claude gives you the address of a page that does the same.
 
 Claude gets three kinds of tool: `new_case`, yours, and `submit_decision`.
 
-- **The image goes through the page, not the conversation.** An image attached in the chat does not reach a tool.
-  From the page it goes to your server and no further: Claude is told the numbers, not shown the picture. It is held
-  in memory, never written to a file, and dropped when the case is decided. `--show-image` sends Claude a copy to look
-  at, as the agent shows MedGemma the image; the picture then leaves your machine.
+- **The image goes through the button, not the attachment.** An image attached in the chat does not reach a tool:
+  Claude hands attachments only to connectors of its directory, not to one you add by its address. From the button it
+  goes to your server and no further: Claude is told the numbers, not shown the picture. It is held in memory, never
+  written to a file, and dropped when the case is decided. `--show-image` sends Claude a copy to look at, as the agent
+  shows MedGemma the image; the picture then leaves your machine.
 - **The guard is the agent's.** A case goes out only when Claude's decision and the limits agree. The first decision
   on a case is final, and a tool asked twice gives its first answer again, so asking again changes nothing.
 - **The key in the address is the only lock.** Whoever has the connector's address can run the tools. A new key is
@@ -209,8 +211,9 @@ Claude gets three kinds of tool: `new_case`, yours, and `submit_decision`.
 - **What Claude writes in the chat is Claude's.** The server decides what `submit_decision` returns and what the page
   shows, and that is the outcome that counts.
 
-It has been run against the MCP client of the `mcp` package and a browser the size of a phone, not yet from the Claude
-apps themselves. It needs Python 3.10 or newer and version 2 of `mcp`.
+It has been run against the MCP client of the `mcp` package, and the button and the card against the host side of the
+MCP Apps library in a browser the size of a phone; not yet from the Claude apps themselves. It needs Python 3.10 or
+newer and version 2 of `mcp`.
 
 ## Command line
 

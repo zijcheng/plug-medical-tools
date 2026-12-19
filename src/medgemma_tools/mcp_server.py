@@ -10,7 +10,8 @@ internet can reach, over https. A tunnel to this machine does that, or a machine
 What Claude is given, and how a case goes:
 
     new_case()                       -> a case id and the address of the case's page. The user puts the image there
-                                        themselves: an image in the conversation does not reach a tool.
+                                        themselves: an image in the conversation does not reach a tool. Where the
+                                        app can, it shows the button for that in the conversation (mcp_view.py).
     <your tool>(case_id)             -> what the tool measured, word for word what MedGemma is told
     submit_decision(case_id, ...)    -> what goes out: reported with its findings, or referred to a doctor
 
@@ -44,10 +45,12 @@ import time
 
 from .agent import DECISION, Agent, check_decision
 from .display import headline, result_card, result_text
+from .mcp_view import CARD, EXTENSION, MIME, TOOL_META, URI, resource_meta, view
 from .pages import HEADERS, MAX_BYTES, PICK, check_key, notice, open_image, page, small_copy
 
 NEW_CASE = ('Start a case. Returns its case_id and the address of a page where the user puts the image themselves: an image in the '
-            'conversation does not reach the tools. Call it first, give the user the address, and go on when they say the image is there.')
+            'conversation does not reach the tools. Call it first, give the user the address, and go on when they say the image is there. '
+            'Where the app can, it also shows a button for the image right here; the address does the same.')
 AFTER_NEW_CASE = ' Takes the case_id of new_case, once the user has put the image on the page of the case.'
 OUTCOME = ' Its answer is what goes out: your decision, checked against the limits of the tools.'
 CASE_ID = {'type': 'string', 'description': 'the case, as new_case named it'}
@@ -55,7 +58,7 @@ CASE_ID = {'type': 'string', 'description': 'the case, as new_case named it'}
 # What Claude is told about the tools as a whole: the instructions of the agent (agent.SYSTEM), for a model that is handed the image
 # by the user through a page, and that has a user to tell the outcome to.
 INSTRUCTIONS = """These tools read medical images with classifiers that say how certain they are. For every case one thing is decided: is the reading certain enough to stand without a doctor having looked at the image?
-1. Call new_case and give the user the address it returns. They put the image there themselves; an image in the conversation does not reach the tools. Go on when they say it is there.
+1. Call new_case and give the user the address it returns. They put the image there themselves, at the address or with the button the app may show under the call; an image in the conversation does not reach the tools. Go on when they say it is there.
 2. Call every examination tool with the case id.
 3. Call submit_decision once. final_diagnosis: the reading is certain enough to stand as it is, for a disease that is clearly present as well as for one that is clearly absent; put every finding the tools report into exactly one of the two lists. doctor_reads: it is not certain enough. Rest the decision on the tools' output: the probability of each finding and how uncertain it is (the width of the interval where there is one, and the entropy: 0 bits is certain, 1 bit no better than a coin). Where a tool gives the verdict of its validated rule, follow it%s. A missed disease is worse than an unneeded reading: when in doubt, choose doctor_reads. Never invent a number.
 4. submit_decision answers with what goes out. The server has checked your decision against the limits of the tools and has the last word; the first decision on a case is final. Tell the user that outcome as it stands, with the numbers behind it and the address of the result. If the case is referred, say that a doctor must read the image, and call no finding present or absent yourself.
@@ -170,6 +173,20 @@ class Desk:
             case['shown'] = case['shown'] or show
             return case['answers'][name], picture(case['image']) if show else None
 
+    def where(self):
+        """where an image goes, in a sentence for the one who is about to send it"""
+        return 'One %s. It goes to the server of the tools; Claude is %s.' % (
+            ', '.join(sorted({t.modality for t in self.agent.tools})), 'sent a copy to look at' if self.show_image else 'told the numbers, not shown the picture')
+
+    def card(self, case_id):
+        """The result card of a decided case for the page in the conversation, without the style the page has already; None if
+        there is none. It travels through Claude's servers: the small copy of the image is on it only where Claude is shown the image anyway."""
+        with self.lock:
+            case = self.cases.get(case_id)
+            if case is None or case['result'] is None:
+                return None
+            return result_card(case['result'], image=case['thumb'] if self.show_image else None).split('</style>', 1)[1]
+
     def outcome(self, case):
         """what Claude is told of a decided case"""
         r = case['result']
@@ -194,8 +211,7 @@ class Desk:
             elif case['image'] is not None:
                 head, more = ('The image is here', 'Go back to Claude and say so.'), PICK % 'Choose another image'
             else:
-                where = 'It goes to this server; Claude is %s.' % ('sent a copy to look at' if self.show_image else 'told the numbers, not shown the picture')
-                head, more = ('Put the image here', 'One %s. %s' % (', '.join(sorted({t.modality for t in self.agent.tools})), where)), PICK % 'Choose the image'
+                head, more = ('Put the image here', self.where()), PICK % 'Choose the image'
             return page(head[0], notice(head[0], head[1], 'Case %s' % case['id'], case['thumb'], more)), True
 
 
@@ -217,20 +233,35 @@ def protocol(desk):
     import anyio
     import mcp.types as T
     from mcp.server import Server
+    from mcp.shared.exceptions import MCPError
 
     from . import __version__
 
-    async def list_tools(ctx, params):
-        return T.ListToolsResult(tools=[T.Tool(name=s['name'], description=s['description'], input_schema=s['parameters']) for s in desk.schemas()])
+    async def list_tools(ctx, params):                                           # the first and the last tool name the page the app may draw under them
+        return T.ListToolsResult(tools=[T.Tool(name=s['name'], description=s['description'], input_schema=s['parameters'],
+                                               _meta=TOOL_META if s['name'] in ('new_case', 'submit_decision') else None) for s in desk.schemas()])
 
     async def call_tool(ctx, params):
         answer, shown = await anyio.to_thread.run_sync(desk.call, params.name, params.arguments)        # a network at work must not hold up the server
         content = [T.TextContent(type='text', text=json.dumps(answer))]
         if shown is not None:
             content.append(T.ImageContent(type='image', data=base64.b64encode(shown).decode('ascii'), mime_type='image/jpeg'))
-        return T.CallToolResult(content=content, is_error='error' in answer)
+        card = desk.card(answer['case_id']) if 'page_of_the_result' in answer else None
+        return T.CallToolResult(content=content, structured_content=answer, is_error='error' in answer, _meta={CARD: card} if card else None)
 
-    return Server('medgemma-tools', version=__version__, instructions=desk.instructions(), on_list_tools=list_tools, on_call_tool=call_tool)
+    async def list_resources(ctx, params):
+        return T.ListResourcesResult(resources=[T.Resource(name='The case in the conversation', uri=URI, mime_type=MIME, _meta=resource_meta(desk.public_url))])
+
+    async def read_resource(ctx, params):
+        if str(params.uri) != URI:
+            raise MCPError(-32602, 'no such resource: %s' % params.uri)
+        return T.ReadResourceResult(contents=[T.TextResourceContents(uri=URI, mime_type=MIME, text=view(desk.where(), __version__),
+                                                                     _meta=resource_meta(desk.public_url))])
+
+    server = Server('medgemma-tools', version=__version__, instructions=desk.instructions(), on_list_tools=list_tools, on_call_tool=call_tool,
+                    on_list_resources=list_resources, on_read_resource=read_resource)
+    server.extensions[EXTENSION] = {}
+    return server
 
 
 def application(desk, key):
@@ -246,6 +277,11 @@ def application(desk, key):
         text, found = desk.page(request.path_params['case_id'])
         return HTMLResponse(text, 200 if found else 404, HEADERS)
 
+    # The button in the conversation sends the image from a frame of Claude's, which is another origin than this server. Any origin
+    # may send: the address of the case is the permission, and there is no cookie or login here that a page could borrow.
+    anywhere = dict(HEADERS, **{'Access-Control-Allow-Origin': '*'})
+    asked_first = dict(anywhere, **{'Access-Control-Allow-Methods': 'PUT', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600'})
+
     async def put(request):
         case_id, parts, size = request.path_params['case_id'], [], 0
         if case_id in desk.cases:                                               # nothing is taken in for a case there is not
@@ -253,20 +289,24 @@ def application(desk, key):
                 parts.append(chunk)
                 size += len(chunk)
                 if size > MAX_BYTES:
-                    return PlainTextResponse('The image is larger than %d MB.' % (MAX_BYTES >> 20), 413, HEADERS)
+                    return PlainTextResponse('The image is larger than %d MB.' % (MAX_BYTES >> 20), 413, anywhere)
         try:
-            return PlainTextResponse(await anyio.to_thread.run_sync(desk.put_image, case_id, b''.join(parts)), 200, HEADERS)
+            return PlainTextResponse(await anyio.to_thread.run_sync(desk.put_image, case_id, b''.join(parts)), 200, anywhere)
         except LookupError as error:
-            return PlainTextResponse(error.args[0], 404, HEADERS)
+            return PlainTextResponse(error.args[0], 404, anywhere)
         except ValueError as error:
-            return PlainTextResponse(str(error), 400, HEADERS)
+            return PlainTextResponse(str(error), 400, anywhere)
+
+    def may_i(request):                                                          # a browser asks before it sends from another origin
+        return PlainTextResponse('', 204, asked_first)
 
     # The check of the Host header guards a server on one's own machine that has no lock. This one is called under the name of a
     # tunnel or a host, which the check would refuse, and has its lock in the address.
     return protocol(desk).streamable_http_app(
         streamable_http_path='/%s/mcp' % check_key(key), json_response=True, stateless_http=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-        custom_starlette_routes=[Route('/case/{case_id}', page, methods=['GET']), Route('/case/{case_id}', put, methods=['PUT'])])
+        custom_starlette_routes=[Route('/case/{case_id}', page, methods=['GET']), Route('/case/{case_id}', put, methods=['PUT']),
+                                 Route('/case/{case_id}', may_i, methods=['OPTIONS'])])
 
 
 def serve(tools, host='127.0.0.1', port=8000, public_url=None, key=None, **options):

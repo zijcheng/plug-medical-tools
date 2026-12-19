@@ -10,6 +10,7 @@ present from 0.71, by the interval):
 """
 import io
 import json
+import re
 import threading
 import urllib.error
 import urllib.request
@@ -18,8 +19,10 @@ import pytest
 from PIL import Image
 
 from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, limits_for, png
+import medgemma_tools
 from medgemma_tools import ClassifierTool
 from medgemma_tools import mcp_server as M
+from medgemma_tools import mcp_view as V
 from medgemma_tools.agent import DECISION
 
 def final(case_id, present=(), absent=(), action='final_diagnosis'):
@@ -326,15 +329,58 @@ def test_listed_and_called_over_mcp():
                 assert read.content[1].mime_type == 'image/jpeg' and Image.open(io.BytesIO(base64.b64decode(read.content[1].data))).size == (8, 8)
             out = await claude.call_tool('submit_decision', final(case_id, present=['lesion']))
             assert not out.is_error and texts(out)[0]['outcome'] == 'Reported: lesion'
+            # every answer also as an object, for the page in the conversation; and with the decision the card, which is for the page alone
+            assert new.structured_content == texts(new)[0] and read.structured_content == texts(read)[0] and out.structured_content == texts(out)[0]
+            card = out.meta[V.CARD]
+            assert V.CARD not in (new.meta or {}) and V.CARD not in (read.meta or {}) and V.CARD not in (early.meta or {})
+            assert card.startswith('<div class="mgt-card"') and 'Reported: lesion' in card and 'mgt-track' in card and '<style' not in card and '<script' not in card
+            assert ('<img' in card) == show_image                            # a copy of the image passes Claude's servers only where Claude is shown it anyway
 
     for show_image in (False, True):
         anyio.run(conversation, show_image)
     assert M.protocol(M.Desk(brightness_tool())).instructions == M.Desk(brightness_tool()).instructions()
 
 
-def http(method, address, data=None):
+def test_the_page_in_the_conversation_is_offered_with_the_first_and_the_last_tool():
+    anyio = pytest.importorskip('anyio')
+    pytest.importorskip('mcp')
+    from mcp.client.client import Client
+
+    async def asked():
+        desk = M.Desk(brightness_tool(), 'https://tools.example:8443/')
+        server = M.protocol(desk)
+        assert server.extensions == {'io.modelcontextprotocol/ui': {}}
+        async with Client(server) as claude:
+            tools = {t.name: t.meta for t in (await claude.list_tools()).tools}
+            names = {'ui': {'resourceUri': 'ui://medgemma-tools/case'}, 'ui/resourceUri': 'ui://medgemma-tools/case'}
+            assert tools == {'new_case': names, 'classify_lesion': None, 'submit_decision': names}
+            allowed = {'ui': {'csp': {'connectDomains': ['https://tools.example:8443']}, 'prefersBorder': False}}      # to send to this server, nothing else
+            listed = (await claude.list_resources()).resources
+            assert [(r.uri, r.mime_type, r.meta) for r in listed] == [('ui://medgemma-tools/case', 'text/html;profile=mcp-app', allowed)]
+            page = (await claude.read_resource('ui://medgemma-tools/case')).contents[0]
+            assert (page.uri, page.mime_type, page.meta) == ('ui://medgemma-tools/case', 'text/html;profile=mcp-app', allowed)
+            assert page.text == V.view(desk.where(), medgemma_tools.__version__) and 'told the numbers, not shown the picture' in page.text
+            with pytest.raises(Exception, match='no such resource'):
+                await claude.read_resource('ui://medgemma-tools/another')
+
+    anyio.run(asked)
+
+
+def test_the_page_in_the_conversation_loads_nothing_and_keeps_a_text_a_text():
+    page = V.view('One photograph. It goes to the server of the tools.', '1.2.3')
+    assert '"One photograph. It goes to the server of the tools."' in page and "version: '1.2.3'" in page and "['medgemma-tools/card']" in page
+    assert '__' not in page.replace('__proto__', '')                         # every place to fill in was filled in
+    assert not re.search(r'(src|href)\s*=|@import|url\(|import\s', page)        # no script, style, font or picture of another address
+    assert "protocolVersion: '2026-01-26'" in page and 'ui/notifications/size-changed' in page and 'ui/notifications/tool-result' in page
+    hostile = V.view('</script><script>alert(1)</script>')                   # the name of a modality cannot end the script and begin another
+    assert hostile.count('<script>') == 1 and hostile.count('</script>') == 1 and '"\\u003c/script>\\u003cscript>alert(1)\\u003c/script>"' in hostile
+    assert V.resource_meta('http://127.0.0.1:8000')['ui']['csp'] == {'connectDomains': ['http://127.0.0.1:8000']}
+    assert V.resource_meta('https://abc.example/some/path')['ui']['csp'] == {'connectDomains': ['https://abc.example']}
+
+
+def http(method, address, data=None, headers=None):
     try:
-        with urllib.request.urlopen(urllib.request.Request(address, data, method=method), timeout=30) as answer:
+        with urllib.request.urlopen(urllib.request.Request(address, data, headers or {}, method=method), timeout=30) as answer:
             return answer.status, answer.read().decode('utf-8'), {k.lower(): v for k, v in answer.headers.items()}
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode('utf-8'), {k.lower(): v for k, v in error.headers.items()}
@@ -375,7 +421,13 @@ def test_served_over_http(monkeypatch):
                 with monkeypatch.context() as smaller:
                     smaller.setattr(M, 'MAX_BYTES', 1000)
                     assert http('PUT', page, png(DARK) + b'\0' * 1000)[:2] == (413, 'The image is larger than 0 MB.')
-                assert http('PUT', page, png(DARK))[:2] == (200, 'The image is here. Go back to Claude and say so.')      # ... and puts the image there
+                # The button in the conversation sends from another origin. The browser asks first whether it may, then sends.
+                status, _, headers = http('OPTIONS', page, headers={'Origin': 'https://frame.example', 'Access-Control-Request-Method': 'PUT'})
+                assert status == 204 and headers['access-control-allow-origin'] == '*' and headers['access-control-allow-methods'] == 'PUT'
+                status, text, headers = http('PUT', page, png(DARK), {'Origin': 'https://frame.example'})                # ... and puts the image there
+                assert (status, text) == (200, 'The image is here. Go back to Claude and say so.') and headers['access-control-allow-origin'] == '*'
+                assert http('PUT', page, b'not an image', {'Origin': 'https://frame.example'})[2]['access-control-allow-origin'] == '*'       # a refusal can be read too
+                assert 'access-control-allow-origin' not in http('GET', page)[2]                                         # the page of a case is not for other pages to read
 
                 read = await claude.call_tool('classify_lesion', {'case_id': new['case_id']})
                 assert texts(read)[0]['findings'][0]['interval_95'] == [0.03, 0.049]
@@ -412,7 +464,7 @@ def test_the_command_line_serves_the_tools_of_a_card(tmp_path, monkeypatch, caps
     assert 'told the numbers and not shown the images' in out
     app, how = ran[0]
     assert how == {'host': '127.0.0.1', 'port': 8123, 'log_level': 'warning'}                # no line per request: the addresses hold the key
-    assert sorted(route.path for route in app.routes) == ['/a-key-for-the-tests-0123/mcp', '/case/{case_id}', '/case/{case_id}']
+    assert sorted({route.path for route in app.routes}) == ['/a-key-for-the-tests-0123/mcp', '/case/{case_id}']
 
     monkeypatch.setenv('MEDGEMMA_TOOLS_MCP_KEY', 'the-key-of-the-environment')
     with pytest.warns(UserWarning, match='no limits for classify_lesion'):

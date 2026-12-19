@@ -110,6 +110,9 @@ MUTANTS = [
     ('mcp_server.py', "case = self.cases.get(str(arguments.get('case_id')))", 'case = next(iter(self.cases.values()), None)', 'test_mcp_server.py', 'a call is answered with whatever case there is'),
     ('mcp_server.py', "streamable_http_path='/%s/mcp' % check_key(key)", "streamable_http_path='/mcp'", 'test_mcp_server.py', 'the connector answers without its key'),
     ('pages.py', "e(case), e(headline), e(text), more)", "e(case), e(headline), text, more)", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
+    ('mcp_server.py', "image=case['thumb'] if self.show_image else None", "image=case['thumb']", 'test_mcp_server.py', 'a copy of the image goes through Claude on the card, unasked'),
+    ('mcp_view.py', ".replace('<', '\\\\u003c')", '', 'test_mcp_server.py', 'a name ends the script of the page in the conversation'),
+    ('mcp_server.py', "anywhere = dict(HEADERS, **{'Access-Control-Allow-Origin': '*'})", 'anywhere = dict(HEADERS)', 'test_mcp_server.py', 'the button in the conversation may not send its image'),
     # the page for a phone
     ('phone.py', "case['result'], case['error'], case['image'] = result, error, None", "case['result'], case['error'], case['image'] = result, error, image",
      'test_phone.py', 'the image is kept after it has been read'),
