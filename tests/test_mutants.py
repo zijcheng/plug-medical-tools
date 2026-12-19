@@ -94,6 +94,22 @@ MUTANTS = [
     ('display.py', "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(f['probability']))", "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(1 - f['probability']))", 'test_display.py', 'the probability drawn at the wrong end'),
     ('agent.py', "limits=list(how['limits'][by]) if how else None", "limits=None", 'test_display.py', 'the card shows no limits though the tool has them'),
     ('display.py', "    except UnicodeEncodeError:", "    except ZeroDivisionError:", 'test_display.py', 'a name the console cannot show stops the printing of a result'),
+    # the tools over MCP: the same guard, and a model that can ask as often as it likes
+    ('mcp_server.py', "            if case['result'] is not None:                                       # decided", "            if False:                                       # decided",
+     'test_mcp_server.py', 'a second decision takes the place of the first'),
+    ('mcp_server.py', "if set(case['answers']) != set(self.by_name):", 'if False:', 'test_mcp_server.py', 'a decision before the tools is taken over MCP'),
+    ('mcp_server.py', "if name not in case['answers']:", 'if True:', 'test_mcp_server.py', 'a tool asked again draws its passes again'),
+    ('mcp_server.py', "check_decision(arguments, self.agent.findings), case['answers'], case['verdicts'])", "check_decision(arguments, self.agent.findings), case['answers'], {})",
+     'test_mcp_server.py', 'the guard is not given the verdicts of the tools'),
+    ('mcp_server.py', "if case['answers'] or case['result']:", 'if False:', 'test_mcp_server.py', 'another image is put under a reading that was made'),
+    ('mcp_server.py', "show = self.show_image and not case['shown']", "show = not case['shown']", 'test_mcp_server.py', 'the image is sent to Claude without being asked to'),
+    ('mcp_server.py', "case['image'] = None                                             # the picture", "pass                                             # the picture",
+     'test_mcp_server.py', 'the image is kept after the decision'),
+    ('mcp_server.py', 'return ImageOps.exif_transpose(image)', 'return image', 'test_mcp_server.py', 'a photograph is read lying on its side'),
+    ('mcp_server.py', "if now - c['began'] > self.keep]", 'if False]', 'test_mcp_server.py', 'cases are never forgotten'),
+    ('mcp_server.py', "case = self.cases.get(str(arguments.get('case_id')))", 'case = next(iter(self.cases.values()), None)', 'test_mcp_server.py', 'a call is answered with whatever case there is'),
+    ('mcp_server.py', "streamable_http_path='/%s/mcp' % check_key(key)", "streamable_http_path='/mcp'", 'test_mcp_server.py', 'the connector answers without its key'),
+    ('mcp_server.py', "e(head[0]), e(head[1]), more)", "e(head[0]), head[1], more)", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
 ]
 
 

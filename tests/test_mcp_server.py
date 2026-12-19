@@ -1,0 +1,446 @@
+"""The tools over MCP: a case from its beginning to its outcome, and everything that must not get a case out unread.
+
+The 'network' of these tests is the brightness of the image, in two passes 0.01 below and above it. The 95 % interval of
+two passes 0.02 apart reaches 0.0095 to each side of their mean. With the limits of tests/helpers.py (absent up to 0.20,
+present from 0.71, by the interval):
+
+    brightness 230:  230 / 255 = 0.902, interval [0.892, 0.911]: present
+    brightness 128:  128 / 255 = 0.502, interval [0.492, 0.511]: a doctor reads
+    brightness  10:   10 / 255 = 0.039, interval [0.030, 0.049]: absent
+"""
+import io
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from helpers import limits_for
+from medgemma_tools import ClassifierTool
+from medgemma_tools import mcp_server as M
+from medgemma_tools.agent import DECISION
+
+BRIGHT, MIDDLE, DARK = 230, 128, 10
+
+
+def brightness_tool(name='classify_lesion', finding='lesion', limits=(0.20, 0.71), **options):
+    def predict(image):
+        p = np.asarray(image.convert('L')).mean() / 255
+        return [[p - 0.01], [p + 0.01]]
+    tool = ClassifierTool(predict, name, 'Reads one photograph of the skin.', [finding], **dict(dict(modality='photograph of the skin'), **options))
+    if limits:
+        tool.use_limits(limits_for(tool, limits))
+    return tool
+
+
+def png(brightness, size=(8, 8), **how):
+    buffer = io.BytesIO()
+    Image.new('L', size, brightness).save(buffer, 'PNG', **how)
+    return buffer.getvalue()
+
+
+def final(case_id, present=(), absent=(), action='final_diagnosis'):
+    return dict(case_id=case_id, action=action, findings_present=list(present), findings_absent=list(absent), reason='Probability as the tool gives it.')
+
+
+def examined(desk, brightness, tools=('classify_lesion',)):
+    """a case with its image, read by the tools -> its id"""
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(brightness))
+    for name in tools:
+        assert 'error' not in desk.call(name, {'case_id': case_id})[0]
+    return case_id
+
+
+# ------------------------------------------------------------------ a case from its beginning to its outcome
+def test_a_case_from_new_case_to_the_result_page():
+    tool = brightness_tool()
+    desk = M.Desk(tool, 'https://tools.example/')
+    new, shown = desk.call('new_case', {})
+    case_id = new['case_id']
+    assert new['page_for_the_image'] == 'https://tools.example/case/' + case_id and new['kept_for_minutes'] == 60 and shown is None
+    assert 'photograph of the skin' in new['next'] and 'classify_lesion' in new['next']
+    page, found = desk.page(case_id)
+    assert found and 'Put the image here' in page and 'type="file"' in page and 'told the numbers, not shown the picture' in page
+
+    assert desk.put_image(case_id, png(BRIGHT)) == 'The image is here. Go back to Claude and say so.'
+    assert 'The image is here' in desk.page(case_id)[0] and 'data:image/png;base64,' in desk.page(case_id)[0]
+    answer, shown = desk.call('classify_lesion', {'case_id': case_id})
+    image = Image.open(io.BytesIO(png(BRIGHT)))
+    assert answer == tool.run({'id': case_id, 'image': image})[0] and shown is None          # word for word what the agent tells MedGemma
+    assert answer['findings'][0]['probability'] == 0.902 and answer['findings'][0]['interval_95'] == [0.892, 0.911]
+    assert answer['findings'][0]['verdict_of_the_validated_rule'] == 'present'
+    assert 'The image has been examined' in desk.page(case_id)[0]
+
+    out, shown = desk.call('submit_decision', final(case_id, present=['lesion']))
+    assert (out['outcome'], out['action'], out['findings_present'], out['findings_absent']) == ('Reported: lesion', 'report', ['lesion'], [])
+    assert out['why'] == 'model and validated rule agree' and out['validated'] is True and out['page_of_the_result'] == new['page_for_the_image']
+    assert out['in_words'].splitlines()[:3] == ['Case %s: Reported: lesion' % case_id, '  Model and validated rule agree.',
+                                                '  lesion: Present. Probability 0.902, 95 % interval 0.892 to 0.911.']
+    assert 'doctor' not in out['next']
+    page, found = desk.page(case_id)
+    assert found and 'Reported: lesion' in page and 'mgt-track' in page and 'type="file"' not in page
+    assert desk.cases[case_id]['image'] is None                              # the picture is dropped with the decision
+
+
+def test_absent_is_reported_too():
+    desk = M.Desk(brightness_tool())
+    out = desk.call('submit_decision', final(examined(desk, DARK), absent=['lesion']))[0]
+    assert (out['outcome'], out['action'], out['findings_present'], out['findings_absent']) == ('Reported: nothing found', 'report', [], ['lesion'])
+
+
+# ------------------------------------------------------------------ the guard has the last word
+def test_claude_may_refer_what_the_rule_would_report():
+    desk = M.Desk(brightness_tool())
+    out = desk.call('submit_decision', final(examined(desk, BRIGHT), action='doctor_reads'))[0]
+    assert (out['action'], out['why'], out['findings_present']) == ('refer', 'the model refers', [])
+    assert 'call no finding present or absent yourself' in out['next']
+
+
+def test_claude_cannot_report_what_the_rule_refers():
+    desk = M.Desk(brightness_tool())
+    for lists in (dict(present=['lesion']), dict(absent=['lesion'])):
+        out = desk.call('submit_decision', final(examined(desk, MIDDLE), **lists))[0]
+        assert (out['outcome'], out['action'], out['why']) == ('Referred to a doctor', 'refer', 'outside the validated limits')
+
+
+def test_a_disagreement_is_referred():
+    desk = M.Desk(brightness_tool())
+    assert desk.call('submit_decision', final(examined(desk, BRIGHT), absent=['lesion']))[0]['why'] == 'model and tool disagree'
+    assert desk.call('submit_decision', final(examined(desk, DARK), present=['lesion']))[0]['why'] == 'model and tool disagree'
+
+
+def test_the_first_decision_is_the_decision():
+    # otherwise a model could hand in one list after the other until one is let through
+    desk = M.Desk(brightness_tool())
+    case_id = examined(desk, BRIGHT)
+    first = desk.call('submit_decision', final(case_id, absent=['lesion']))[0]
+    assert first['action'] == 'refer'
+    assert desk.call('submit_decision', final(case_id, present=['lesion']))[0] == first      # what the rule itself would have reported
+    assert desk.call('classify_lesion', {'case_id': case_id})[0] == first                    # and nothing is measured again
+    assert 'Referred to a doctor' in desk.page(case_id)[0]
+
+
+@pytest.mark.parametrize('wrong', [dict(action='report'), dict(findings_present='lesion'), dict(findings_present=['lesion'], findings_absent=['lesion']),
+                                   dict(findings_present=[]), dict(findings_present=['Lesion'])])
+def test_a_malformed_decision_is_no_decision(wrong):
+    desk = M.Desk(brightness_tool())
+    case_id = examined(desk, BRIGHT)
+    out = desk.call('submit_decision', dict(final(case_id, present=['lesion']), **wrong))[0]
+    assert (out['action'], out['why']) == ('refer', 'no valid decision from the model')
+    assert desk.call('submit_decision', final(case_id, present=['lesion']))[0] == out
+
+
+def test_every_tool_must_be_used_before_the_decision():
+    desk = M.Desk([brightness_tool(), brightness_tool('classify_mole', 'mole')])
+    case_id = examined(desk, BRIGHT, tools=['classify_lesion'])
+    assert desk.call('submit_decision', final(case_id, present=['lesion', 'mole']))[0] == {'error': 'call first: classify_mole'}
+    assert desk.cases[case_id]['result'] is None                             # sent back, not decided: the case is still open
+    desk.call('classify_mole', {'case_id': case_id})
+    assert desk.call('submit_decision', final(case_id, present=['lesion', 'mole']))[0]['outcome'] == 'Reported: lesion, mole'
+
+
+def test_a_tool_asked_twice_gives_its_first_answer_again():
+    # A Bayesian network draws its passes anew at every run. Asked until the interval suits, it would get out a case that it refers.
+    answers = iter([[[0.40], [0.80]], [[0.90], [0.96]]])                     # the first run is unsure, a second one would be sure
+    tool = ClassifierTool(lambda image: next(answers), 'classify_lesion', 'd', ['lesion'])
+    tool.use_limits(limits_for(tool))
+    desk = M.Desk(tool)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(BRIGHT))
+    first = desk.call('classify_lesion', {'case_id': case_id})[0]
+    assert first['findings'][0]['probability'] == 0.6 and desk.call('classify_lesion', {'case_id': case_id})[0] == first
+    assert desk.call('submit_decision', final(case_id, present=['lesion']))[0]['why'] == 'outside the validated limits'
+
+
+def test_without_limits_and_require_validated():
+    with pytest.warns(UserWarning, match='no limits for classify_lesion'):
+        desk = M.Desk(brightness_tool(limits=None))
+    out = desk.call('submit_decision', final(examined(desk, BRIGHT), present=['lesion']))[0]
+    assert (out['action'], out['validated'], out['why']) == ('report', False, "the model's word alone, no limits to check it: lesion")
+    desk = M.Desk(brightness_tool(limits=None), require_validated=True)
+    assert desk.call('submit_decision', final(examined(desk, BRIGHT), present=['lesion']))[0]['why'] == 'no validated limits'
+
+
+# ------------------------------------------------------------------ the image
+def test_no_reading_without_an_image_and_no_other_image_after_the_reading():
+    desk = M.Desk(brightness_tool(), 'https://tools.example')
+    case_id = desk.call('new_case', {})[0]['case_id']
+    assert desk.call('classify_lesion', {'case_id': case_id})[0] == {
+        'error': 'case %s has no image yet: the user puts it at https://tools.example/case/%s' % (case_id, case_id)}
+    desk.put_image(case_id, png(DARK))
+    desk.put_image(case_id, png(MIDDLE))                                     # the wrong picture chosen: another one, as long as no tool has read it
+    assert desk.call('classify_lesion', {'case_id': case_id})[0]['findings'][0]['probability'] == 0.502
+    with pytest.raises(ValueError, match='examined already'):                # what was measured belongs to the image that was measured
+        desk.put_image(case_id, png(BRIGHT))
+    out = desk.call('submit_decision', final(case_id, present=['lesion']))[0]
+    assert out['action'] == 'refer'
+    with pytest.raises(ValueError, match='examined already'):
+        desk.put_image(case_id, png(BRIGHT))
+
+
+def test_every_case_has_its_own_image():
+    desk = M.Desk(brightness_tool())
+    dark, bright = examined(desk, DARK, tools=[]), examined(desk, BRIGHT, tools=[])
+    assert desk.call('classify_lesion', {'case_id': dark})[0]['findings'][0]['probability'] == 0.039
+    assert desk.call('classify_lesion', {'case_id': bright})[0]['findings'][0]['probability'] == 0.902
+    assert desk.call('submit_decision', final(dark, absent=['lesion']))[0]['action'] == 'report'
+    assert desk.cases[bright]['result'] is None
+
+
+def test_what_is_no_image_is_refused():
+    desk = M.Desk(brightness_tool())
+    case_id = desk.call('new_case', {})[0]['case_id']
+    for wrong in (b'', b'not an image', png(BRIGHT)[:40]):
+        with pytest.raises(ValueError, match='no image the server can open'):
+            desk.put_image(case_id, wrong)
+    with pytest.raises(LookupError, match='No such case'):
+        desk.put_image('0' * 20, png(BRIGHT))
+    with pytest.raises(LookupError):                                         # asked before the bytes are looked at
+        desk.put_image('0' * 20, b'not an image')
+    assert desk.cases[case_id]['image'] is None
+
+
+def test_a_photograph_is_read_as_it_was_held():
+    # A phone stores the picture as the sensor lay, with a note of how it was held: 6 = turn it a quarter to the right.
+    seen = []
+    tool = ClassifierTool(lambda image: seen.append((image.size, image.getpixel((0, 0)))) or [0.5], 'classify_lesion', 'd', ['lesion'])
+    desk = M.Desk(tool.set_limits(0.2, 0.7) and tool)
+    held = Image.new('L', (4, 2), 0)                                         # 4 wide, 2 high, as stored; bright at the lower left
+    held.putpixel((0, 1), 200)
+    note = Image.Exif()
+    note[0x0112] = 6
+    buffer = io.BytesIO()
+    held.save(buffer, 'PNG', exif=note)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, buffer.getvalue())
+    desk.call('classify_lesion', {'case_id': case_id})
+    assert seen == [((2, 4), 200)]                                           # 2 wide, 4 high; the lower left has come to the upper left
+
+
+def test_a_tool_that_fails_is_an_error_and_decides_nothing():
+    def predict(image):
+        raise RuntimeError('expected 3 channels')
+    desk = M.Desk(ClassifierTool(predict, 'classify_lesion', 'd', ['lesion'], limits=None), require_validated=True)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(BRIGHT))
+    assert desk.call('classify_lesion', {'case_id': case_id})[0] == {'error': 'the tool could not read the image: expected 3 channels'}
+    assert desk.call('submit_decision', final(case_id, present=['lesion']))[0] == {'error': 'call first: classify_lesion'}
+
+
+def test_claude_is_shown_the_image_only_when_asked_to():
+    desk = M.Desk([brightness_tool(), brightness_tool('classify_mole', 'mole')])
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(BRIGHT, size=(3000, 1500)))
+    assert [desk.call(name, {'case_id': case_id})[1] for name in ('classify_lesion', 'classify_mole', 'classify_lesion')] == [None, None, None]
+    assert 'You are not shown the image' in desk.instructions() and 'unless the image speaks against it' not in desk.instructions()
+
+    desk = M.Desk([brightness_tool(), brightness_tool('classify_mole', 'mole')], show_image=True)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(BRIGHT, size=(3000, 1500)))
+    answer, shown = desk.call('classify_lesion', {'case_id': case_id})
+    copy = Image.open(io.BytesIO(shown))
+    assert (copy.format, copy.size) == ('JPEG', (1024, 512)) and answer['findings'][0]['probability'] == 0.902      # a smaller copy; the tool read the image itself
+    assert desk.call('classify_mole', {'case_id': case_id})[1] is None and desk.call('classify_lesion', {'case_id': case_id})[1] is None     # once
+    assert 'follow it unless the image speaks against it' in desk.instructions() and 'The image comes with the first tool' in desk.instructions()
+    assert 'Claude is sent a copy to look at' in desk.page(desk.call('new_case', {})[0]['case_id'])[0]
+
+
+# ------------------------------------------------------------------ the cases
+def test_cases_are_forgotten():
+    now = [0.0]
+    desk = M.Desk(brightness_tool(), keep=600, max_cases=3, clock=lambda: now[0])
+    old = examined(desk, BRIGHT)
+    now[0] = 599.0
+    assert desk.page(old)[1] and desk.call('new_case', {})[0]['kept_for_minutes'] == 10
+    now[0] = 601.0
+    page, found = desk.page(old)
+    assert not found and 'No such case' in page and old not in desk.cases
+    assert 'no such tool or case' in desk.call('submit_decision', final(old, present=['lesion']))[0]['error']
+    with pytest.raises(LookupError):
+        desk.put_image(old, png(BRIGHT))
+    ids = [desk.call('new_case', {})[0]['case_id'] for _ in range(4)]         # with the one of 599 s: five. The oldest two go.
+    assert list(desk.cases) == ids[1:] and len(set(ids)) == 4 and all(len(i) == 20 for i in ids)
+
+
+def test_what_is_no_tool_and_no_case():
+    desk = M.Desk(brightness_tool())
+    case_id = examined(desk, BRIGHT)
+    for name, arguments in (('classify_lesion', {}), ('classify_lesion', {'case_id': 'another'}), ('classify_lesion', None), ('classify_lesion', {'case_id': None}),
+                            ('read_ecg', {'case_id': case_id}), ('submit_decision', {'action': 'final_diagnosis'})):
+        answer, shown = desk.call(name, arguments)
+        assert shown is None and answer['error'].startswith('no such tool or case; the tools are new_case, classify_lesion, submit_decision'), (name, arguments)
+    assert desk.cases[case_id]['result'] is None
+
+
+def test_the_tools_as_claude_is_shown_them():
+    tool = brightness_tool()
+    new, read, decide = M.Desk(tool).schemas()
+    assert new == {'name': 'new_case', 'description': M.NEW_CASE, 'parameters': {'type': 'object', 'properties': {}}}
+    assert read['name'] == 'classify_lesion' and read['parameters'] == tool.schema()['function']['parameters']
+    assert read['description'] == 'Reads one photograph of the skin. Takes the case_id of new_case, once the user has put the image on the page of the case.'
+    asked = DECISION['function']['parameters']
+    assert decide['name'] == 'submit_decision' and decide['description'].startswith(DECISION['function']['description'])
+    assert decide['parameters']['required'] == ['case_id'] + asked['required'] and list(decide['parameters']['properties']) == ['case_id'] + list(asked['properties'])
+    assert 'case_id' not in asked['properties'] and 'case_id' not in asked['required']       # the agent's own question is left as it was
+
+
+def test_tools_this_server_cannot_offer():
+    with pytest.raises(ValueError, match='new_case is taken'):
+        M.Desk(brightness_tool('new_case'))
+    with pytest.raises(ValueError, match='submit_decision is taken'):
+        M.Desk(brightness_tool('submit_decision'))
+    with pytest.raises(ValueError, match='read another field of the case: read_ecg'):
+        M.Desk(ClassifierTool(lambda ecg: [0.5], 'read_ecg', 'd', ['AF'], input='ecg', limits=None), require_validated=True)
+
+
+def test_names_are_written_into_the_page_as_text():
+    tool = brightness_tool(finding='<b>lesion</b>', modality='<script>alert(1)</script>')
+    desk = M.Desk(tool)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    assert '<script>alert' not in desk.page(case_id)[0] and '&lt;script&gt;alert(1)&lt;/script&gt;' in desk.page(case_id)[0]
+    desk.put_image(case_id, png(BRIGHT))
+    desk.call('classify_lesion', {'case_id': case_id})
+    desk.call('submit_decision', dict(final(case_id, present=['<b>lesion</b>']), reason='<img src=x onerror=alert(1)>'))
+    page = desk.page(case_id)[0]
+    assert 'Reported: &lt;b&gt;lesion&lt;/b&gt;' in page and '<b>lesion' not in page and '<img src=x' not in page
+    assert '<script' not in desk.page('<script>')[0]
+
+
+def test_the_key_must_be_hard_to_guess():
+    assert M.check_key('a-key_of-16-chars') == 'a-key_of-16-chars'
+    for wrong in ('', None, 'short', 'with a space in it 123', 'with/a/slash/in/it/123'):
+        with pytest.raises(ValueError, match='16 or more'):
+            M.check_key(wrong)
+
+
+# ------------------------------------------------------------------ over MCP
+def texts(result):
+    return [json.loads(c.text) for c in result.content if c.type == 'text']
+
+
+def test_listed_and_called_over_mcp():
+    anyio = pytest.importorskip('anyio')
+    pytest.importorskip('mcp')
+    from mcp.client.client import Client
+
+    async def conversation(show_image):
+        desk = M.Desk(brightness_tool(), show_image=show_image)
+        async with Client(M.protocol(desk)) as claude:
+            tools = (await claude.list_tools()).tools
+            assert [(t.name, t.description, t.input_schema) for t in tools] == [(s['name'], s['description'], s['parameters']) for s in desk.schemas()]
+            early = await claude.call_tool('classify_lesion', {'case_id': 'none'})
+            assert early.is_error and 'no such tool or case' in texts(early)[0]['error']
+            new = await claude.call_tool('new_case', {})
+            case_id = texts(new)[0]['case_id']
+            assert not new.is_error and [c.type for c in new.content] == ['text']
+            desk.put_image(case_id, png(BRIGHT))
+            read = await claude.call_tool('classify_lesion', {'case_id': case_id})
+            assert not read.is_error and [c.type for c in read.content] == (['text', 'image'] if show_image else ['text'])
+            assert texts(read)[0]['findings'][0]['verdict_of_the_validated_rule'] == 'present'
+            if show_image:
+                import base64
+                assert read.content[1].mime_type == 'image/jpeg' and Image.open(io.BytesIO(base64.b64decode(read.content[1].data))).size == (8, 8)
+            out = await claude.call_tool('submit_decision', final(case_id, present=['lesion']))
+            assert not out.is_error and texts(out)[0]['outcome'] == 'Reported: lesion'
+
+    for show_image in (False, True):
+        anyio.run(conversation, show_image)
+    assert M.protocol(M.Desk(brightness_tool())).instructions == M.Desk(brightness_tool()).instructions()
+
+
+def http(method, address, data=None):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(address, data, method=method), timeout=30) as answer:
+            return answer.status, answer.read().decode('utf-8'), {k.lower(): v for k, v in answer.headers.items()}
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode('utf-8'), {k.lower(): v for k, v in error.headers.items()}
+
+
+def test_served_over_http(monkeypatch):
+    """The whole road: the server on a port of this machine, Claude's side as an MCP client, the user's side as plain requests to the page."""
+    anyio = pytest.importorskip('anyio')
+    pytest.importorskip('mcp')
+    uvicorn = pytest.importorskip('uvicorn')
+    from mcp.client.client import Client
+
+    key = 'a-key-for-the-tests-0123'
+    desk = M.Desk(brightness_tool())
+    server = uvicorn.Server(uvicorn.Config(M.application(desk, key), host='127.0.0.1', port=0, log_level='warning'))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(500):
+            if server.started:
+                break
+            threading.Event().wait(0.02)
+        assert server.started
+        base = 'http://127.0.0.1:%d' % server.servers[0].sockets[0].getsockname()[1]
+        desk.public_url = base
+
+        async def conversation(mode):
+            async with Client('%s/%s/mcp' % (base, key), mode=mode) as claude:
+                assert [t.name for t in (await claude.list_tools()).tools] == ['new_case', 'classify_lesion', 'submit_decision']
+                new = texts(await claude.call_tool('new_case', {}))[0]
+                page = new['page_for_the_image']
+                assert page == '%s/case/%s' % (base, new['case_id'])
+
+                status, text, headers = http('GET', page)                    # the user opens the page ...
+                assert status == 200 and 'Put the image here' in text and headers['content-type'].startswith('text/html')
+                assert headers['cache-control'] == 'no-store' and "default-src 'none'" in headers['content-security-policy']
+                assert http('PUT', page, b'not an image')[:2] == (400, 'This is no image the server can open. PNG and JPEG are safe choices.')
+                with monkeypatch.context() as smaller:
+                    smaller.setattr(M, 'MAX_BYTES', 1000)
+                    assert http('PUT', page, png(DARK) + b'\0' * 1000)[:2] == (413, 'The image is larger than 0 MB.')
+                assert http('PUT', page, png(DARK))[:2] == (200, 'The image is here. Go back to Claude and say so.')      # ... and puts the image there
+
+                read = await claude.call_tool('classify_lesion', {'case_id': new['case_id']})
+                assert texts(read)[0]['findings'][0]['interval_95'] == [0.03, 0.049]
+                assert http('PUT', page, png(BRIGHT))[0] == 400              # too late for another image
+                out = texts(await claude.call_tool('submit_decision', final(new['case_id'], absent=['lesion'])))[0]
+                assert (out['outcome'], out['page_of_the_result']) == ('Reported: nothing found', page)
+                status, text, _ = http('GET', page)
+                assert status == 200 and 'Reported: nothing found' in text and 'Absent' in text
+
+        for mode in ('auto', 'legacy'):                                      # the protocol of 2026, and the one that begins with a handshake
+            anyio.run(conversation, mode)
+        assert http('GET', base + '/case/' + '0' * 20)[0] == 404 and http('PUT', base + '/case/' + '0' * 20, png(DARK))[0] == 404
+        # without the key there is no connector: not under another key, not at the usual place
+        post = lambda path: http('POST', base + path, json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).encode())[0]  # noqa: E731
+        assert post('/mcp') == 404 and post('/another-key-0123456789/mcp') == 404 and http('GET', base + '/')[0] == 404
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+def test_the_command_line_serves_the_tools_of_a_card(tmp_path, monkeypatch, capsys):
+    pytest.importorskip('mcp')
+    uvicorn = pytest.importorskip('uvicorn')
+    from medgemma_tools.cli import main
+    module = 'brightness_' + tmp_path.name.replace('-', '_')
+    (tmp_path / (module + '.py')).write_text('import numpy as np\n\n\ndef load():\n    return lambda image: [np.asarray(image).mean() / 255]\n', encoding='utf-8')
+    (tmp_path / 'card.yaml').write_text('name: classify_lesion\ndescription: Reads one photograph.\nlabels: [lesion]\nloader: %s:load\n' % module, encoding='utf-8')
+    ran = []
+    monkeypatch.setattr(uvicorn, 'run', lambda app, **how: ran.append((app, how)))
+    main(['serve', '--tool', str(tmp_path / 'card.yaml'), '--public-url', 'https://tools.example/', '--key', 'a-key-for-the-tests-0123', '--port', '8123',
+          '--require-validated'])
+    out = capsys.readouterr().out
+    assert 'Tools: classify_lesion' in out and '\n  https://tools.example/a-key-for-the-tests-0123/mcp\n' in out and 'cannot reach' not in out
+    assert 'told the numbers and not shown the images' in out
+    app, how = ran[0]
+    assert how == {'host': '127.0.0.1', 'port': 8123, 'log_level': 'warning'}                # no line per request: the addresses hold the key
+    assert sorted(route.path for route in app.routes) == ['/a-key-for-the-tests-0123/mcp', '/case/{case_id}', '/case/{case_id}']
+
+    monkeypatch.setenv('MEDGEMMA_TOOLS_MCP_KEY', 'the-key-of-the-environment')
+    with pytest.warns(UserWarning, match='no limits for classify_lesion'):
+        main(['serve', '--tool', str(tmp_path / 'card.yaml'), '--show-image'])
+    out = capsys.readouterr().out
+    assert '\n  http://127.0.0.1:8000/the-key-of-the-environment/mcp\n' in out and 'Claude cannot reach this address' in out and 'sent a copy of every image' in out
+    monkeypatch.delenv('MEDGEMMA_TOOLS_MCP_KEY')
+    main(['serve', '--tool', str(tmp_path / 'card.yaml'), '--require-validated'])
+    first = capsys.readouterr().out
+    main(['serve', '--tool', str(tmp_path / 'card.yaml'), '--require-validated'])
+    assert first != capsys.readouterr().out and len(first.split('/')[3]) >= 32               # a new key at every start, hard to guess

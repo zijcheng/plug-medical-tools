@@ -5,6 +5,7 @@
     medgemma-tools evaluate --tool card.yaml --cases test.csv --out results.jsonl      a set of cases through the agent, scored
     medgemma-tools score results.jsonl                                 the scores of a finished run again
     medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
+    medgemma-tools serve --tool card.yaml --public-url https://...     the tools as an MCP server, for Claude to call (mcp_server.py)
 
 --tool can be given several times: the model then has several tools for a case.
 --llm medgemma (default; runs on an NVIDIA card, the GPU of a Mac, or slowly on the CPU), mock (no model: for trying the
@@ -110,6 +111,12 @@ def calibrate(a):
     print('written to %s' % out)
 
 
+def serve(a):
+    from .mcp_server import serve as serve_tools
+    tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
+    serve_tools(tools, a.host, a.port, a.public_url, a.key, show_image=a.show_image, require_validated=a.require_validated)
+
+
 def evaluate(a):
     agent = make_agent(a)
     records = agent.run_dataset(read_cases(a.cases, agent.tools), out=a.out)
@@ -173,6 +180,17 @@ def main(argv=None):
     p.add_argument('first')
     p.add_argument('second')
     p.set_defaults(do=lambda a: print('\n'.join(E.compare(E.read(a.first), E.read(a.second)))))
+
+    p = sub.add_parser('serve', help='the tools as an MCP server, for Claude to call')
+    p.add_argument('--tool', action='append', required=True, metavar='CARD', help='a tool card (.yaml or .json); give it again for further tools')
+    p.add_argument('--host', default='127.0.0.1', help='where to listen on this machine (default: 127.0.0.1, for a tunnel on the same machine)')
+    p.add_argument('--port', type=int, default=8000)
+    p.add_argument('--public-url', help='the address the internet reaches this server at, over https: a tunnel to it, or its host')
+    p.add_argument('--key', help="the lock in the connector's address (default: MEDGEMMA_TOOLS_MCP_KEY from the environment, else a new one at every start)")
+    p.add_argument('--show-image', action='store_true', help='send Claude a copy of the image to look at; without it Claude is told the numbers only')
+    p.add_argument('--hide-limits', action='store_true', help='the tools do not tell the model their limits and verdicts (the guard still uses them)')
+    p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
+    p.set_defaults(do=serve)
 
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):                      # a name the console cannot show is written in escaped form, not an error

@@ -196,10 +196,15 @@ class Agent:
                     break
             if done:
                 break
+        return dict(self.result(case['id'], decision, answers, verdicts), messages=messages, raw=raw)
+
+    def result(self, case_id, decision, answers, verdicts):
+        """What goes out, once the guard has had the last word. decision: check_decision's, or None; answers and verdicts:
+        of the tools that were called. Whoever asked the model (run above, or the MCP server) ends a case here."""
         action, present, why = guard(decision, verdicts, self.validated, self.require_validated)
         absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
-        return dict(case_id=case['id'], action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
-                    model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers, messages=messages, raw=raw)
+        return dict(case_id=case_id, action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
+                    model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers)
 
     def summary(self, answers, verdicts):
         """One entry per finding of the tools that answered, in numbers (what a table or a result card needs):

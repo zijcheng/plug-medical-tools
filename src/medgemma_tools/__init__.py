@@ -11,6 +11,8 @@ which cases may go out without a doctor.
     result = Agent(MedGemma(), [classify_pneumonia]).run('scan.png')
     result['action']                              # 'report' or 'refer'
 
+The same tools for Claude to call, from the app on a phone: medgemma_tools.mcp_server.
+
 Research software. Not a medical device, and not for use in the care of patients.
 """
 from .agent import Agent

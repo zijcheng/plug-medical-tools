@@ -11,7 +11,7 @@ requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "zijcheng"}]
-keywords = ["MedGemma", "medical imaging", "tool calling", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
+keywords = ["MedGemma", "medical imaging", "tool calling", "MCP", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: MacOS",
@@ -27,6 +27,8 @@ dependencies = ["numpy>=1.22", "scipy>=1.8", "pyyaml>=5.4", "pillow>=9"]
 torch = ["torch>=2.0"]
 # MedGemma 2 itself, in this process. The versions are the ones the package was run with; older ones were not tried.
 medgemma = ["torch>=2.6", "transformers>=5.27", "accelerate>=1.0"]
+# the tools as an MCP server, for Claude to call (medgemma-tools serve). Version 2 of mcp, which needs Python 3.10 or newer; this is the one it was run with.
+mcp = ["mcp>=2.3"]
 test = ["pytest>=7"]
 
 [project.urls]
