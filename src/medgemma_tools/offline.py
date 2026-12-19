@@ -50,7 +50,6 @@ import copy
 import hashlib
 import io
 import json
-import os
 import shutil
 import tarfile
 import urllib.request
@@ -228,11 +227,13 @@ def checksum(path):
 
 class Runner:
     """What the phone runs, run here: the files of the networks, `samples` passes each. As the `predict` of a tool it
-    takes an image and prepares it as the phone does."""
+    takes an image and prepares it as the phone does. On an NVIDIA card where onnxruntime-gpu is installed (thousands of
+    validation cases through a large network take hours on a CPU), else on the CPU."""
 
     def __init__(self, files, samples, how):
         import onnxruntime
-        self.sessions = [onnxruntime.InferenceSession(str(f), providers=['CPUExecutionProvider']) for f in files]
+        providers = [p for p in ('CUDAExecutionProvider', 'CPUExecutionProvider') if p in onnxruntime.get_available_providers()]
+        self.sessions = [onnxruntime.InferenceSession(str(f), providers=providers) for f in files]
         self.samples, self.how = samples, how
 
     def one(self, member, x, passes):
@@ -416,7 +417,7 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
                   tool=dict(name=tool.name, description=tool.description, modality=tool.modality, labels=tool.labels, findings=twin.findings, index=twin.index),
                   models=[dict(file=f.name, sha256=checksum(f), bytes=f.stat().st_size) for f in files], why=WHY,
                   card=dict(style=display.STYLE, icons=display.ICONS, words={str(k): v for k, v in display.WORDS.items()}), vectors=vectors(twin, runner, how))
-    kept = sorted(str(f.relative_to(out)).replace(os.sep, '/') for f in out.rglob('*') if f.is_file() and f.name not in ('config.json', 'sw.js'))
+    kept = sorted(list(PAGES) + ['manifest.webmanifest', 'icon-180.png', 'icon-512.png'] + ['ort/' + name for name in RUNTIME['files']] + [f.name for f in files])
     config['version'] = hashlib.sha256(json.dumps([config, [checksum(out / name) for name in kept]], sort_keys=True).encode()).hexdigest()[:12]
     config['files'] = ['./', 'config.json'] + kept
     with open(out / 'config.json', 'w', encoding='utf-8') as f:
@@ -425,7 +426,7 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
         worker = f.read()
     with open(out / 'sw.js', 'w', encoding='utf-8') as f:
         f.write(worker.replace('__VERSION__', config['version']))
-    megabytes = sum(f.stat().st_size for f in out.rglob('*') if f.is_file()) / 1e6
+    megabytes = sum((out / name).stat().st_size for name in kept + ['config.json', 'sw.js']) / 1e6
     say('%s: version %s, %.1f MB' % (out, config['version'], megabytes))
     return dict(version=config['version'], cases=limits['cases'], limits=limits, megabytes=megabytes, tool=twin)
 
