@@ -97,9 +97,9 @@ The model runs on the best device the machine has. Nothing is assumed: a machine
 `MedGemma(device='cpu')`, or `MEDGEMMA_TOOLS_DEVICE=cpu` in the environment, chooses by hand. Your own PyTorch tools
 follow the same order.
 
-MedGemma 2 E4B is a 16 GB download and needs more GPU memory than that. It has been run with this package on NVIDIA
-cards of 40 GB and more, on Linux. The Mac and Windows paths are covered by tests that stand in for those machines;
-the model itself has not been run there.
+MedGemma 2 E4B is a 16 GB download. Measured with this package on an NVIDIA RTX A6000 under Linux, it took 15.4 GiB
+of GPU memory at its peak and 30 to 50 seconds a case. It has been run only on NVIDIA cards of 40 GB and more. The Mac
+and Windows paths are covered by tests that stand in for those machines; the model itself has not been run there.
 
 ## Your model as a tool
 
