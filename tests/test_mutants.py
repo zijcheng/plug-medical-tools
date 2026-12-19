@@ -122,6 +122,17 @@ MUTANTS = [
     ('phone.py', "elif path.startswith(home + '/case/'):", "elif '/case/' in path:", 'test_phone.py', 'a result is shown without the key'),
     ('phone.py', 'check_key(key, 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
     ('phone.py', "'The image could not be read', case['error'], label", "'The image could not be read', '', label", 'test_phone.py', 'a failed case does not say why'),
+    # what the model wrote, under the result card
+    ('phone.py', "+ conversation_card(case['said']) + another), True", "+ another), True", 'test_phone.py', 'the page does not show what the model wrote'),
+    ('display.py', "c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']", "c.get('text', c.get('image')) for c in m['content']",
+     'test_display.py', 'the image is kept with the conversation'),
+    ('display.py', "' mgt-code' if code else '', e(text))", "' mgt-code' if code else '', text)", 'test_display.py', "what the model wrote in its turns is written into the page as it comes"),
+    ('display.py', "inner = '<div class=\"mgt-name\">%s answered</div>' % e(s['name'])", "inner = '<div class=\"mgt-name\">%s answered</div>' % s['name']",
+     'test_display.py', 'the name a model gave a call is written into the page as it comes'),
+    ('display.py', "raw=raw[turn - 1] if turn <= len(raw) else ''", "raw=raw[0] if raw else ''", 'test_display.py', 'every turn shows the words of the first'),
+    ('display.py', "said += [part('Calls %s' % c['name'], as_json(c['arguments']), True) for c in s['calls']]", 'said += []', 'test_display.py', 'the calls of the model are left out'),
+    ('display.py', "said = [part('Reasoning', s['reasoning'])] if s['reasoning'] else []", 'said = []', 'test_display.py', 'the reasoning of the model is left out'),
+    ('display.py', "steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))", "pass", 'test_display.py', 'what the tools answered is left out'),
     # the app that runs on the phone itself
     ('offline.py', "setattr(parent, name, Mask(layer.p, not isinstance(layer, dropout.Dropout)))", 'pass', 'test_offline.py',
      'dropout is exported as the layer, which the runtime switches off: every pass agrees'),

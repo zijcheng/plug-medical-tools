@@ -2,6 +2,7 @@
 text can be read (contrast worked out with the formula of WCAG 2)."""
 import base64
 import io
+import json
 import re
 import sys
 import types
@@ -12,6 +13,8 @@ import pytest
 from PIL import Image
 
 from medgemma_tools import Agent, ClassifierTool, MockLLM, display, result_card, result_text, show
+from medgemma_tools.display import conversation, conversation_card
+from medgemma_tools.llm import ScriptedLLM
 
 
 def lesion_tool():
@@ -106,6 +109,65 @@ def test_without_limits_and_without_an_interval_the_card_says_so():
     assert display.limits_note(one) == 'Validated limits: never absent without a doctor, present at or above 0.900.'
 
 
+# ------------------------------------------------------------------ what the model wrote
+def test_the_conversation_in_order_and_as_text():
+    result = result_of(0.9)
+    steps = conversation(result)
+    assert [s['who'] for s in steps] == ['instructions', 'agent', 'model', 'tool', 'model', 'tool']
+    assert steps[0]['text'].startswith('You coordinate the reading of medical images.') and steps[1]['text'] == 'Case c-1: one image. Examine it and hand in your decision.'
+    assert steps[2] == dict(who='model', turn=1, reasoning='I examine the case with find_lesion first.', text='', calls=[dict(name='find_lesion', arguments={'case_id': 'c-1'})],
+                            raw='<|channel>thought\nI examine the case with find_lesion first.\n<channel|><|tool_call>call:find_lesion{case_id:<|"|>c-1<|"|>}<tool_call|><|tool_response>')
+    assert steps[3] == dict(who='tool', name='find_lesion', answer=result['tool_answers']['find_lesion']) and steps[3]['answer']['findings'][0]['interval_95'] == [0.862, 0.938]
+    assert (steps[4]['turn'], steps[4]['reasoning'], steps[4]['calls'][0]['name']) == (2, 'Every tool has answered. I decide.', 'submit_decision')
+    assert steps[4]['calls'][0]['arguments']['reason'] == 'Probabilities: lesion 0.900.' and steps[4]['raw'] == result['raw'][1] != result['raw'][0]
+    assert steps[5] == dict(who='tool', name='submit_decision', answer={'status': 'received'})
+
+
+def test_the_image_is_not_in_the_conversation():
+    tool = ClassifierTool(lambda image: [0.9], 'find_lesion', 'Reads one scan.', ['lesion'])
+    tool.set_limits(absent_below=0.2, present_above=0.8)
+    result = Agent(MockLLM(), [tool]).run(Image.new('L', (8, 8), 200), case_id='c-1')
+    assert isinstance(result['messages'][1]['content'][0]['image'], Image.Image)            # the model was shown it ...
+    steps = conversation(result)
+    assert steps[1] == {'who': 'agent', 'text': '[the image of the case]\nCase c-1: one image. Examine it and hand in your decision.'}        # ... and the text says so, no more
+    assert json.loads(json.dumps(steps)) == steps                                           # text and numbers all the way down
+
+
+def test_the_card_of_the_conversation_says_all_of_it():
+    card = conversation_card(conversation(result_of(0.9)))
+    page = Page(card)
+    assert page.balanced and {tag for tag, _ in page.elements} == {'style', 'div', 'details', 'summary'} | {'span'}
+    names = [w for w in page.words if w in ('Asked', 'The model, turn 1', 'The model, turn 2', 'find_lesion answered', 'submit_decision answered')]
+    assert names == ['Asked', 'The model, turn 1', 'find_lesion answered', 'The model, turn 2', 'submit_decision answered']
+    at = page.words.index
+    assert page.words[at('Reasoning') + 1] == 'I examine the case with find_lesion first.' and page.words[at('Calls find_lesion') + 1] == '{\n "case_id": "c-1"\n}'
+    assert page.words[at('The instructions to the model') + 1].startswith('You coordinate the reading of medical images.')
+    assert '"interval_95": [\n    0.862,\n    0.938\n   ]' in page.words[at('find_lesion answered') + 2]             # the answer of the tool, whole
+    assert '"reason": "Probabilities: lesion 0.900."' in page.words[at('Calls submit_decision') + 1]
+    raw = [page.words[i + 1] for i, w in enumerate(page.words) if w == 'Word for word']
+    assert len(raw) == 2 and raw[0].startswith('<|channel>thought\nI examine') and raw[1].startswith('<|channel>thought\nEvery tool has answered.')
+    assert '<div class="mgt-card" role="group" aria-label="What the model wrote" data-theme="dark">' in conversation_card([], theme='dark')
+    assert '<div class="mgt-card" role="group" aria-label="What the model wrote">' in card
+    with pytest.raises(ValueError, match="theme: 'auto', 'light' or 'dark'"):
+        conversation_card([], theme='blue')
+
+
+def test_a_turn_without_a_call_and_a_turn_without_anything():
+    silent = ScriptedLLM([{'content': 'I am not sure what to do.', 'tool_calls': []}, {'content': '', 'tool_calls': []}])
+    steps = conversation(Agent(silent, [lesion_tool()], see_image=False, max_turns=3).run(0.9, case_id='c-1'))
+    assert [s['who'] for s in steps] == ['instructions', 'agent', 'model', 'agent', 'model', 'agent', 'model', 'agent']     # after each: the agent asks for a call
+    assert [(s['text'], s['calls'], s['raw']) for s in steps if s['who'] == 'model'] == [('I am not sure what to do.', [], ''), ('', [], ''), ('hm', [], '')]
+    words = Page(conversation_card(steps)).words
+    assert words[words.index('The model, turn 1') + 1:][:2] == ['Text', 'I am not sure what to do.'] and words[words.index('The model, turn 2') + 1] == 'No text and no call.'
+    assert 'Word for word' not in words and words.count('Asked') == 4                       # no words of its own from this model; the question and three reminders
+
+
+def test_reasoning_that_is_not_handed_back_still_stands_in_the_words_of_the_turn():
+    result = Agent(MockLLM(), [lesion_tool()], see_image=False, hand_back_reasoning=False).run(0.9, case_id='c-1')
+    turn = conversation(result)[2]
+    assert turn['reasoning'] == '' and 'I examine the case with find_lesion first.' in turn['raw']
+
+
 # ------------------------------------------------------------------ nothing a case carries can change the page
 def test_names_and_the_models_words_are_written_as_text_never_as_markup():
     attack = '<script>alert(1)</script><img src=x onerror=alert(2)>'
@@ -118,6 +180,14 @@ def test_names_and_the_models_words_are_written_as_text_never_as_markup():
         assert 'a<b>&c' in page.words and 'The model: ' + attack in page.words          # read back as the text it is
         assert '<script' not in card and '<img' not in card and 'a&lt;b&gt;&amp;c' in card
         assert not any(name.startswith('on') or name in ('href', 'src') for _, attrs in page.elements for name in attrs)
+
+    steps = [dict(who='instructions', text=attack), dict(who='agent', text=attack), dict(who='tool', name=attack, answer={attack: attack}),
+             dict(who='model', turn=1, reasoning=attack, text=attack, calls=[dict(name=attack, arguments={'case_id': attack})], raw=attack)]
+    card = conversation_card(steps)
+    page = Page(card)
+    assert page.balanced and {tag for tag, _ in page.elements} == {'style', 'div', 'span', 'details', 'summary'}
+    assert page.words.count(attack) == 5 and 'Calls ' + attack in page.words and attack + ' answered' in page.words       # read back as the text it is
+    assert '<script' not in card and '<img' not in card and not any(name.startswith('on') or name in ('href', 'src') for _, attrs in page.elements for name in attrs)
 
 
 def test_the_card_loads_nothing_from_anywhere():

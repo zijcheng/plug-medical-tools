@@ -160,16 +160,23 @@ medgemma-tools phone --tool examples/card/tool.yaml --llm mock
 Leave out `--llm mock` to run MedGemma 2, and put a card of your own in the place of the example. It prints an
 address. Open it on a phone in the same network as the machine (the same Wi-Fi), choose or take a picture, and the page
 shows the result card when the agent has read it: MedGemma 2 calls the tool and decides, the guard has the last word,
-as with `medgemma-tools run`. From Python: `from medgemma_tools.phone import serve`, then
+as with `medgemma-tools run`. Under the card stands everything the model wrote, turn by turn: its reasoning, its
+text, each call with its arguments, what each tool answered, and every turn word for word. From Python: `from medgemma_tools.phone import serve`, then
 `serve(Agent(MedGemma(), [classify_pneumonia]))`.
 
 - **The image goes from the phone to your machine and no further.** It is held in memory, never written to a file,
-  and dropped when it has been read. Within the network it travels without https: use a network you trust.
+  and dropped when it has been read; what the model wrote is kept as text, without the image. Within the network it
+  travels without https: use a network you trust.
 - **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
   result are forgotten an hour after the image came.
 - **One image is read at a time**, in the order they came. The page waits and draws itself anew.
 - **The first start** may bring a question from macOS or Windows whether Python may accept connections. Allow it, or
   the phone cannot reach the page.
+- **The stand-in model writes two lines, not a reading.** With `--llm mock` the page shows what a model would be
+  shown and answered, but only MedGemma 2 looks at the image and reasons about it.
+- **An image of another kind than the tool was trained on** gets numbers all the same, and they mean nothing: the
+  example network knows 32 by 32 squares of noise, and on a photograph its passes scatter from 0 to 1. A wide interval
+  says the network does not know the image; the case is then referred.
 
 It needs nothing beyond the package. It has been run with the stand-in model and a browser the size of a phone, not
 yet with MedGemma 2 behind it or from a phone.
@@ -220,7 +227,8 @@ newer and version 2 of `mcp`.
 The classifier and its validated rule as a web app: the phone runs the network itself, and after the first visit it
 needs neither a network nor your machine. Nothing is taken from an app store. MedGemma 2 is not part of it (it is too
 large for a phone's browser): the validated rule alone decides, so a case is reported only when every finding is inside
-its limits, and every other case is referred to a doctor.
+its limits, and every other case is referred to a doctor. What MedGemma 2 writes about a case is on the page of
+`medgemma-tools phone`, [above](#on-a-phone).
 
 ```bash
 pip install -e ".[offline]"

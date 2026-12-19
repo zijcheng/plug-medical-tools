@@ -4,6 +4,7 @@ The 'network' is the brightness of the image, as tests/helpers.py makes it: with
 brightness 230 (0.902) is present, one of 128 (0.502) goes to a doctor, one of 10 (0.039) is absent. The model is the
 stand-in that does as the tools say, unless a test says otherwise.
 """
+import json
 import socket
 import threading
 import urllib.error
@@ -15,6 +16,7 @@ import pytest
 from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, png
 from medgemma_tools import Agent, ClassifierTool, MockLLM
 from medgemma_tools import phone as P
+from medgemma_tools.llm import ScriptedLLM
 
 KEY = 'key-of-the-tests'
 
@@ -42,6 +44,34 @@ def test_an_image_from_the_phone_to_its_result_card():
     assert case['image'] is None                                             # the picture is dropped when it has been read ...
     assert 'messages' not in case['result'] and 'raw' not in case['result']  # ... and so is the conversation, which holds it
     assert (case['result']['case_id'], case['result']['action'], case['result']['findings'][0]['probability']) == (case_id, 'report', 0.902)
+
+
+def test_what_the_model_wrote_stands_under_the_card():
+    cases = cases_of()
+    case_id = cases.put_image(png(BRIGHT))
+    assert 'What the model wrote' not in cases.page(case_id)[0] and cases.cases[case_id]['said'] is None      # nothing yet
+    cases.read_next(wait=0)
+    case, page = cases.cases[case_id], cases.page(case_id)[0]
+    assert [s['who'] for s in case['said']] == ['instructions', 'agent', 'model', 'tool', 'model', 'tool']
+    assert case['said'][1]['text'] == '[the image of the case]\nCase %s: one photograph of the skin. Examine it and hand in your decision.' % case_id
+    assert case['said'][3]['answer'] == case['result']['tool_answers']['classify_lesion'] and case['said'][3]['answer']['findings'][0]['probability'] == 0.902
+    assert json.loads(json.dumps(case['said'])) == case['said']             # text and numbers: the picture is not in it
+    assert page.index('Reported: lesion') < page.index('What the model wrote') < page.index('Read another image')
+    for words in ('The model, turn 1', 'I examine the case with classify_lesion first.', 'Calls classify_lesion', 'classify_lesion answered', '&quot;probability&quot;: 0.902',
+                  'The model, turn 2', 'Calls submit_decision', '&quot;reason&quot;: &quot;Probabilities: lesion 0.902.&quot;', 'Word for word',
+                  '&lt;|channel&gt;thought\nEvery tool has answered. I decide.', 'The instructions to the model'):
+        assert words in page, words
+    assert page.count('data:image/png;base64,') == 1                        # the small copy on the result card, and no other picture
+
+
+def test_the_words_of_the_model_cannot_change_the_page():
+    attack = '<script>alert(1)</script>'
+    rude = ScriptedLLM([{'content': attack, 'reasoning': attack, 'raw': attack, 'tool_calls': [{'name': 'classify_lesion', 'arguments': {'case_id': attack}}]}])
+    cases = cases_of(llm=rude)
+    case_id = cases.put_image(png(BRIGHT))
+    cases.read_next(wait=0)
+    page = cases.page(case_id)[0]
+    assert 'Referred to a doctor' in page and 'The model, turn 1' in page and page.count('&lt;script&gt;alert(1)&lt;/script&gt;') == 4 and attack not in page
 
 
 def test_the_outcomes_are_the_agents():
@@ -89,7 +119,8 @@ def test_a_case_the_agent_fails_on_says_so_and_the_next_one_is_read():
     assert cases.read_next(wait=0) and cases.read_next(wait=0)
     page, found = cases.page(wrong)
     assert found and 'The image could not be read' in page and 'RuntimeError: expected 8 by 8 pixels, &lt;b&gt;not&lt;/b&gt; 4 by 4' in page and '<b>not' not in page
-    assert 'http-equiv="refresh"' not in page and cases.cases[wrong]['image'] is None
+    assert 'http-equiv="refresh"' not in page and cases.cases[wrong]['image'] is None and cases.cases[wrong]['said'] is None
+    assert 'What the model wrote' not in page
     assert cases.cases[right]['result']['why'] == 'no validated limits'      # read, and referred: this tool has no limits
 
 

@@ -1,4 +1,5 @@
-"""A page for a phone: put an image there, the agent reads it on this machine, the page shows the result card.
+"""A page for a phone: put an image there, the agent reads it on this machine, the page shows the result card and,
+under it, everything the model wrote: its reasoning, its calls, what the tools answered.
 
     medgemma-tools phone --tool card.yaml                 MedGemma 2 on this machine (--llm mock: no model, for trying it)
     serve(Agent(MedGemma(), [tool]))                      the same from Python
@@ -9,7 +10,7 @@ has the last word.
 
 Where the image goes. From the phone to this machine and no further (with --llm server: on to the server you named).
 It is held in memory, never written to a file, and dropped when it has been read; a small copy for the result card
-stays until the case is forgotten, an hour after it began. Within the network it travels as it is, without https: use
+and the conversation as text stay until the case is forgotten, an hour after it began. Within the network it travels as it is, without https: use
 a network you trust.
 
 Who can use it. Whoever has the address, of those who can reach this machine: the key in it is the only lock. A result
@@ -24,7 +25,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .display import result_card
+from .display import conversation, conversation_card, result_card
 from .pages import HEADERS, MAX_BYTES, PICK, check_key, notice, open_image, page, small_copy
 
 LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789'                  # for a key that is typed: none of 0 o 1 l i
@@ -58,7 +59,7 @@ class Cases:
         """An upload -> the id of its case, which now waits to be read. ValueError if the bytes are no image."""
         image = open_image(data)
         with self.lock:
-            case = dict(id=secrets.token_hex(10), began=self.clock(), image=image, thumb=small_copy(image, 112), result=None, error=None)
+            case = dict(id=secrets.token_hex(10), began=self.clock(), image=image, thumb=small_copy(image, 112), result=None, said=None, error=None)
             self.cases[case['id']] = case
             self.forget()
         self.waiting.put(case['id'])
@@ -77,12 +78,14 @@ class Cases:
         if case is not None:
             try:
                 result = self.agent.run(image, case_id=case_id)                  # without the lock: pages are drawn while the model is at work
-                result = {k: v for k, v in result.items() if k not in ('messages', 'raw')}       # the conversation holds the image
+                said = conversation(result)                                      # what was said, as text: the picture is not in it
+                result = {k: v for k, v in result.items() if k not in ('messages', 'raw')}       # the conversation itself holds the image
                 error = None
             except Exception as failed:
-                result, error = None, '%s: %s' % (type(failed).__name__, failed)
+                result, said, error = None, None, '%s: %s' % (type(failed).__name__, failed)
             with self.lock:
                 case['result'], case['error'], case['image'] = result, error, None       # the picture has done its work
+                case['said'] = said
         return True
 
     def read_all(self, stop):
@@ -91,7 +94,8 @@ class Cases:
             self.read_next(wait=0.5)
 
     def page(self, case_id=None):
-        """(a page as HTML, found or not). Without a case: where an image is put. With one: that it waits, or its result card."""
+        """(a page as HTML, found or not). Without a case: where an image is put. With one: that it waits, or its result card
+        and under it what the model wrote."""
         home = '/%s/' % self.key
         with self.lock:
             self.forget()
@@ -104,7 +108,7 @@ class Cases:
                 return page('No such case', notice('No such case', 'A case is kept for %d minutes.' % round(self.keep / 60)) + another), False
             label = 'Case %s' % case['id']
             if case['result'] is not None:
-                return page(label, result_card(case['result'], image=case['thumb']) + another), True
+                return page(label, result_card(case['result'], image=case['thumb']) + conversation_card(case['said']) + another), True
             if case['error'] is not None:
                 return page(label, notice('The image could not be read', case['error'], label, case['thumb']) + another), True
             before = sum(1 for c in self.cases.values() if c['image'] is not None and c['began'] <= case['began']) - 1

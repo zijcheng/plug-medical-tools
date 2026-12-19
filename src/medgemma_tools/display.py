@@ -5,6 +5,7 @@
 
     result_card(result)                        the card as HTML, to put on a page of your own
     result_text(result)                        the same in plain text
+    conversation_card(conversation(result))    what the model wrote, turn by turn, and what it was answered
 
 The card needs nothing but the standard library: no fonts, scripts or images are loaded from anywhere. It follows the
 system's light or dark appearance (theme='light' or 'dark' fixes one, for a page that does not follow the system), keeps
@@ -13,6 +14,7 @@ every text at a contrast of 4.5 to 1 or more, and says in words whatever it show
 import base64
 import html
 import io
+import json
 import sys
 
 # One set of colours per appearance. Text colours are held to 4.5:1 on the card (tests/test_display.py computes it).
@@ -173,6 +175,80 @@ def result_card(result, image=None, title=None, theme='auto'):
     label = '%s. %s' % (title or 'Case %s' % result.get('case_id', ''), headline(result))
     return '<style>%s</style><div class="mgt-card" role="group" aria-label="%s"%s>%s%s<div class="mgt-foot">%s</div></div>' % (
         STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, ''.join(findings), ''.join(foot))
+
+
+
+# ------------------------------------------------------------------------------------- what was said
+TALK_STYLE = """
+.mgt-card .mgt-turn { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--mgt-separator); }
+.mgt-card .mgt-part { margin-top: 0.5rem; font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
+.mgt-card .mgt-words { margin-top: 0.125rem; font-size: 0.9375rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mgt-card .mgt-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem; line-height: 1.125rem; }
+.mgt-card details { margin-top: 0.5rem; }
+.mgt-card summary { font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); cursor: pointer; }
+.mgt-card summary:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
+"""
+IMAGE_SHOWN = '[the image of the case]'
+
+
+def conversation(result):
+    """The conversation of a case as text, in order. result: of Agent.run, with its 'messages' and 'raw'. One dict per step:
+        {'who': 'instructions', 'text'}                     what the model was told before the case
+        {'who': 'agent', 'text'}                            what it was asked
+        {'who': 'model', 'turn', 'reasoning', 'text', 'calls': [{'name', 'arguments'}], 'raw'}       one turn of the model
+        {'who': 'tool', 'name', 'answer'}                   what a tool answered it
+    'raw' is the turn word for word, as the model wrote it. 'reasoning' is as it was handed back to the model: empty for
+    an agent with hand_back_reasoning=False (it stands in 'raw' all the same).
+    The image is not in it: where the model was shown it, the text says so and no more."""
+    steps, raw, turn = [], list(result.get('raw') or []), 0
+    for m in result['messages']:
+        if m['role'] == 'assistant':
+            turn += 1
+            steps.append(dict(who='model', turn=turn, reasoning=m.get('reasoning') or '', text=m.get('content') or '',
+                              calls=[dict(name=c['function']['name'], arguments=c['function']['arguments']) for c in m.get('tool_calls') or []],
+                              raw=raw[turn - 1] if turn <= len(raw) else ''))
+        elif m['role'] == 'tool':
+            steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))
+        else:
+            parts = [m['content']] if isinstance(m['content'], str) else [c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']]
+            steps.append(dict(who='instructions' if m['role'] == 'system' else 'agent', text='\n'.join(parts)))
+    return steps
+
+
+def as_json(value):
+    return json.dumps(value, indent=1, ensure_ascii=False, default=str)
+
+
+def conversation_card(steps, theme='auto'):
+    """`conversation(result)` as a card in HTML, to stand under the result card: every turn of the model in full (its
+    reasoning, its text, its calls), what each tool answered, and what the model was asked. The instructions and each
+    turn word for word are there too, folded. Every word of the model and of a tool is written as text, never as HTML."""
+    if theme not in ('auto', 'light', 'dark'):
+        raise ValueError("theme: 'auto', 'light' or 'dark', got %r" % (theme,))
+    e = html.escape
+    words = lambda text, code: '<div class="mgt-words%s">%s</div>' % (' mgt-code' if code else '', e(text))       # noqa: E731
+    part = lambda label, text, code=False: '<div class="mgt-part">%s</div>%s' % (e(label), words(text, code))       # noqa: E731
+    fold = lambda label, text, code=False: '<details><summary>%s</summary>%s</details>' % (e(label), words(text, code))       # noqa: E731
+    turns = []
+    for s in steps:
+        if s['who'] == 'instructions':
+            inner = fold('The instructions to the model', s['text'])
+        elif s['who'] == 'agent':
+            inner = '<div class="mgt-name">Asked</div>' + part('The agent', s['text'])
+        elif s['who'] == 'tool':
+            inner = '<div class="mgt-name">%s answered</div>' % e(s['name']) + part('The tool', as_json(s['answer']), True)
+        else:
+            said = [part('Reasoning', s['reasoning'])] if s['reasoning'] else []
+            said += [part('Text', s['text'])] if s['text'] else []
+            said += [part('Calls %s' % c['name'], as_json(c['arguments']), True) for c in s['calls']]
+            said += [] if said else ['<div class="mgt-part">No text and no call.</div>']
+            said += [fold('Word for word', s['raw'], True)] if s['raw'] else []
+            inner = '<div class="mgt-name">The model, turn %d</div>' % s['turn'] + ''.join(said)
+        turns.append('<div class="mgt-turn">%s</div>' % inner)
+    head = ('<div class="mgt-head"><div><div class="mgt-case">The conversation</div><div class="mgt-status"><span>What the model wrote</span></div>'
+            '<div class="mgt-why">Every turn of the model, and what it was told. What goes out is the decision of the guard.</div></div></div>')
+    return '<style>%s</style><div class="mgt-card" role="group" aria-label="What the model wrote"%s>%s%s</div>' % (
+        STYLE + TALK_STYLE, '' if theme == 'auto' else ' data-theme="%s"' % theme, head, ''.join(turns))
 
 
 def show(result, image=None, title=None, theme='auto'):
