@@ -199,6 +199,19 @@ def test_the_page_shows_the_report_first_and_each_step_by_what_happens_in_it():
     assert 'What MedGemma sees in the image: Hard exudates are clear' in result_text(result)
 
 
+def test_a_model_that_saw_nothing_and_follows_the_number_is_not_said_to_agree():
+    nothing = 'The disc is on the left.\nLESION: none'
+    result, _ = run([nothing, WRITES])
+    assert result['action'] == 'report' and result['findings_present'] == ['lesion'] and result['seen'] == []
+    for shown in (result_card(result), result_text(result)):
+        assert 'The classifier is certain enough. MedGemma saw no sign of it in the image, and goes by the classifier.' in shown and 'classifier agree' not in shown
+        assert 'The classifier says present, but MedGemma saw no sign of it.' in shown
+    result, _ = run([nothing, WRITES], DARK, present=(), absent=('lesion',))
+    assert result['action'] == 'report' and 'MedGemma and the classifier agree, and the classifier is certain enough.' in result_card(result)      # nothing seen, and none there
+    result, _ = run(['The disc is on the left.', WRITES.replace('The hard exudates support', 'Cotton-wool spots support')])
+    assert result['seen'] is None and result['report']['assessment']['text'] == 'The classifier says present. What MedGemma saw in the image is not known: it left no readable list.'
+
+
 def test_the_waiting_page_says_where_it_is():
     from medgemma_tools.phone import Cases
     pages = []

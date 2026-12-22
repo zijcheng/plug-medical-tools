@@ -306,6 +306,7 @@ MUTANTS = [
     ('uncertainty.py', 's.var(0, ddof=1)', 's.var(0)', 'test_report.py', 'the variance is too small'),
     ('llm.py', 'chat_template_kwargs=dict(enable_thinking=False), reasoning_budget_tokens=0)', 'chat_template_kwargs=dict(enable_thinking=False))', 'test_report.py', 'the look is lost in reasoning'),
     ('display.py', "        if one['faults']:\n", '        if False:\n', 'test_report.py', 'a part the program wrote passes for the words of the model'),
+    ('display.py', "and result['findings_present'] and result['seen'] == []:", 'and False:', 'test_report.py', 'a model that saw nothing is said to agree with the number'),
     ('install.py', 'if part.stat().st_size != size or checksum(part) != sha256:', 'if part.stat().st_size != size:', 'test_install.py', 'a file with another checksum is installed'),
     ('install.py', 'if have and answer.status != 206:', 'if False:', 'test_install.py', 'a whole file is appended to the half that was there'),
     ('install.py', 'if now and have and now[0] == have[0]:', 'if False:', 'test_install.py', 'Update installs the version that is there already'),

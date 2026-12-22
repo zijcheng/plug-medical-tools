@@ -128,6 +128,8 @@ def reason(result):
     if not result.get('report'):
         return sentence(why)
     who = result.get('called', 'The model')
+    if why == 'model and validated rule agree' and result['findings_present'] and result['seen'] == []:      # `together` in report.py says so too
+        return 'The classifier is certain enough. %s saw no sign of it in the image, and goes by the classifier.' % who
     plain = REASONS.get(why)
     return (plain % who if '%s' in plain else plain) if plain else sentence(why.replace('the model saw', who + ' saw').replace('the tool says', 'the classifier says'))
 

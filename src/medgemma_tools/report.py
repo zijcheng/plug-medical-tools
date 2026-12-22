@@ -171,6 +171,8 @@ def together(seen, findings, verdicts, mild=(), who='The model'):
         return 'The two do not fit: %s saw %s, and the classifier says absent. A doctor has to look at the image.' % (who, listed(against))
     if not verdicts or set(verdicts.values()) - {'present', 'absent'}:           # 'refer', or None: it has no limits
         return 'The classifier does not settle the question%s.' % (', and what %s saw does not settle it either' % who if seen else '')
+    if seen is None:
+        return 'The classifier says %s. What %s saw in the image is not known: it left no readable list.' % ('present' if there else 'absent', who)
     if there and seen:
         return 'Both point the same way: %s saw %s, and the classifier says present.' % (who, listed([s['sign'] for s in seen]))
     if there:
