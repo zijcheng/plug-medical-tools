@@ -19,7 +19,7 @@ import json
 import os
 import warnings
 
-from .tool import MedicalTool
+from .tool import UNLIKE, MedicalTool, upright
 
 # What the model is asked. "refer" is not among its words: asked whether to refer, a model referred every clearly ill
 # patient, because the ill need a doctor; the question is only whether the READING is certain enough.
@@ -47,6 +47,9 @@ A missed disease is worse than an unneeded reading: when in doubt, choose doctor
 # What the model is told after a turn without a call. A decision written as text is no decision: only a call of submit_decision counts.
 NO_CALL = 'Use the tools. The case ends with a call of submit_decision.'
 
+# ... and about a decision that is not well formed, where it has a second try. What is wrong, never which list is the right one.
+AGAIN = 'This is no decision: %s. Put every finding into exactly one of the two lists, findings_present or findings_absent, and call submit_decision again.'
+
 
 def check_decision(arguments, names):
     """The decision in plain form (action 'report' or 'refer'), or None if it is not well formed. A final diagnosis
@@ -63,13 +66,27 @@ def check_decision(arguments, names):
     return dict(action=action, findings_present=present, findings_absent=absent, reason=str(arguments.get('reason', '')))
 
 
-def guard(decision, verdicts, validated=True, require_validated=False):
+def fault(arguments, names):
+    """what is wrong with a decision that check_decision does not take, in words for the model that handed it in"""
+    if not isinstance(arguments, dict) or arguments.get('action') not in list(ACTIONS):
+        return 'the action is one of ' + ', '.join(ACTIONS)
+    present, absent = (arguments.get(k) if isinstance(arguments.get(k), list) else [] for k in ('findings_present', 'findings_absent'))
+    said = ['"%s" stands in both lists' % f for f in names if f in present and f in absent]
+    said += ['"%s" stands in neither list' % f for f in names if f not in present and f not in absent]
+    said += ['"%s" is no finding of the tools' % (f,) for f in present + absent if f not in names]
+    return '; '.join(said) or 'the lists hold the names of findings'
+
+
+def guard(decision, verdicts, validated=True, require_validated=False, strange=False):
     """(final action, findings present, why).
 
     decision    check_decision's, or None
     verdicts    {finding: 'absent' | 'present' | 'refer' | None} from the tools that were run; None: no limits for it
     validated   whether the limits behind the verdicts were set by `calibrate` (False: by hand)
+    strange     a tool says that the case is unlike all it knows (known.py)
     A finding with a verdict goes out only as the rule has it; a finding without one goes out on the model's word."""
+    if strange:                                                  # said first, whatever the model decided: it is what the doctor should know
+        return 'refer', [], 'this case is unlike those the tool knows: the numbers say nothing about it'
     if decision is None:
         return 'refer', [], 'no valid decision from the model'
     if decision['action'] == 'refer':
@@ -91,19 +108,28 @@ def guard(decision, verdicts, validated=True, require_validated=False):
 
 
 def as_image(image):
-    """a PIL image from a path, an array of 8-bit pixels or a PIL image"""
+    """a PIL image from a path, an array of 8-bit pixels or a PIL image, turned the way its camera was held"""
     from PIL import Image
     if isinstance(image, Image.Image):
-        return image
+        return upright(image)
     if isinstance(image, (str, os.PathLike)):
         with Image.open(image) as opened:
-            return opened.copy()
+            turned = upright(opened)
+            return opened.copy() if turned is opened else turned
     import numpy as np
     pixels = np.asarray(image)
     if pixels.dtype != np.uint8 or pixels.ndim not in (2, 3):
         raise ValueError('the image of the case is no picture the model can be shown (%s of shape %s): give a path, a PIL image or an array of '
                          '8-bit pixels, or make the agent with see_image=False' % (pixels.dtype, pixels.shape))
     return Image.fromarray(pixels)
+
+
+def eight_bits(image):
+    """The PIL image as it is. ValueError if it holds 16 bits a pixel or numbers with a point: nothing in it says how bright they are
+    meant, and `convert('RGB')` would make them all white or all black without a word."""
+    if image.mode[0] in 'IF':
+        raise ValueError('an image with 16 bits a pixel, or with numbers that are no brightness from 0 to 255 (mode %s): save it with 8 bits a pixel' % image.mode)
+    return image
 
 
 class Agent:
@@ -114,12 +140,15 @@ class Agent:
     require_validated   True: a case goes out only on limits set by `calibrate`; without them it is referred
     max_turns           turns the model has for its calls and its decision
     hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call
+    second_try          True: a decision that is not well formed is handed back once, with what is wrong with it. False: it is
+                        no decision, and the case is referred. The guard has the last word either way
     system              the instructions"""
 
-    def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, system=SYSTEM):
+    def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, second_try=False,
+                 system=SYSTEM):
         self.llm, self.tools = llm, [tools] if isinstance(tools, MedicalTool) else list(tools)
         self.see_image, self.max_turns, self.require_validated, self.system = see_image, max_turns, require_validated, system
-        self.hand_back_reasoning = hand_back_reasoning
+        self.hand_back_reasoning, self.second_try = hand_back_reasoning, second_try
         self._count = itertools.count(1)
         if not self.tools or not all(isinstance(t, MedicalTool) for t in self.tools):
             raise ValueError('tools: one MedicalTool or a list of them')
@@ -141,15 +170,16 @@ class Agent:
         return all(t.validated for t in self.tools if t.findings)
 
     def case(self, image=None, case_id=None, **fields):
-        """the case as the tools get it: {'id', 'image', ...}. A path is opened; everything else is handed on as it is."""
+        """the case as the tools get it: {'id', 'image', ...}. A path is opened and a picture turned upright; everything else is handed on as it is."""
         case = dict(image) if isinstance(image, dict) else dict(fields, **({} if image is None else {'image': image}))
         case['id'] = str(case['id'] if case.get('id') is not None else case_id if case_id is not None else 'case-%04d' % next(self._count))
-        if isinstance(case.get('image'), (str, os.PathLike)):
-            case['image'] = as_image(case['image'])
+        if case.get('image') is not None:
+            case['image'] = as_image(case['image']) if isinstance(case['image'], (str, os.PathLike)) else upright(case['image'])
         return case
 
-    def run(self, image=None, case_id=None, **fields):
-        """One case through the agent. Returns
+    def run(self, image=None, case_id=None, on_turn=None, **fields):
+        """One case through the agent. on_turn: a function called with (messages, raw) each time the conversation has grown,
+        for whoever shows a case while it is read. Returns
             action, findings_present, findings_absent    what goes out: 'report' with its findings, or 'refer'
             why                 the guard's reason
             validated           True if every finding stands under limits set by `calibrate`
@@ -163,9 +193,9 @@ class Agent:
         schemas = [t.schema() for t in self.tools] + [DECISION]
         text = 'Case %s: one %s. Examine it and hand in your decision.' % (case['id'], ', '.join(sorted({t.modality for t in self.tools})))
         shown = self.see_image and case.get('image') is not None
-        content = [{'type': 'image', 'image': as_image(case['image']).convert('RGB')}] if shown else []
+        content = [{'type': 'image', 'image': eight_bits(as_image(case['image'])).convert('RGB')}] if shown else []
         messages = [{'role': 'system', 'content': self.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': text}]}]
-        verdicts, answers, decision, done, raw = {}, {}, None, False, []
+        verdicts, answers, decision, done, tried, raw = {}, {}, None, False, False, []
         if hasattr(self.llm, 'start_case'):
             self.llm.start_case(case['id'])
         for turn in range(self.max_turns):
@@ -176,6 +206,8 @@ class Agent:
             # within a chain of tool calls (it drops the reasoning again once a new user message follows)
             messages.append({'role': 'assistant', 'content': answer['content'], 'reasoning': answer.get('reasoning', '') if self.hand_back_reasoning else '',
                              'tool_calls': [{'id': c['id'], 'type': 'function', 'function': {'name': c['name'], 'arguments': c['arguments']}} for c in calls]})
+            if on_turn:
+                on_turn(messages, raw)
             if not calls:
                 messages.append({'role': 'user', 'content': [{'type': 'text', 'text': NO_CALL}]})
                 continue
@@ -183,15 +215,19 @@ class Agent:
                 if c['name'] == 'submit_decision' and set(answers) != set(by_name):
                     reply = {'error': 'call first: ' + ', '.join(sorted(set(by_name) - set(answers)))}
                 elif c['name'] == 'submit_decision':
-                    decision, done = check_decision(c['arguments'], self.findings), True
-                    reply = {'status': 'received'}
+                    decision = check_decision(c['arguments'], self.findings)
+                    done, tried = decision is not None or tried or not self.second_try, True
+                    reply = {'status': 'received'} if done else {'error': AGAIN % fault(c['arguments'], self.findings)}
                 elif c['name'] in by_name and isinstance(c['arguments'], dict) and str(c['arguments'].get('case_id')) == case['id']:
-                    reply, v = by_name[c['name']].run(case)
-                    verdicts.update(v)
-                    answers[c['name']] = reply
+                    if c['name'] not in answers:                # asked again, a tool gives its first answer again: a new draw of the weights could take a referral back
+                        answers[c['name']], v = by_name[c['name']].run(case)
+                        verdicts.update(v)
+                    reply = answers[c['name']]
                 else:
                     reply = {'error': 'no such tool or case; the case is %s, the tools are %s' % (case['id'], ', '.join(list(by_name) + ['submit_decision']))}
                 messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
+                if on_turn:
+                    on_turn(messages, raw)
                 if done:
                     break
             if done:
@@ -201,7 +237,7 @@ class Agent:
     def result(self, case_id, decision, answers, verdicts):
         """What goes out, once the guard has had the last word. decision: check_decision's, or None; answers and verdicts:
         of the tools that were called. Whoever asked the model (run above, or the MCP server) ends a case here."""
-        action, present, why = guard(decision, verdicts, self.validated, self.require_validated)
+        action, present, why = guard(decision, verdicts, self.validated, self.require_validated, any(UNLIKE in a for a in answers.values()))
         absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
         return dict(case_id=case_id, action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
                     model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers)
@@ -225,7 +261,7 @@ class Agent:
         """a short name of everything a decision depends on besides the case: instructions, tools, limits, model settings"""
         llm = self.llm.describe() if hasattr(self.llm, 'describe') else type(self.llm).__name__
         what = [self.system, DECISION, NO_CALL, self.see_image, self.require_validated, self.max_turns, self.hand_back_reasoning,
-                [t.describe() for t in self.tools], llm]
+                [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without it the name stays what it was
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):

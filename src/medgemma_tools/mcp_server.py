@@ -43,10 +43,10 @@ import secrets
 import threading
 import time
 
-from .agent import DECISION, Agent, check_decision
-from .display import headline, result_card, result_text
+from .agent import DECISION, Agent, check_decision, eight_bits
+from .display import headline, result_card, result_text, small_copy
 from .mcp_view import CARD, EXTENSION, MIME, TOOL_META, URI, resource_meta, view
-from .pages import HEADERS, MAX_BYTES, PICK, check_key, notice, open_image, page, small_copy
+from .pages import HEADERS, MAX_BYTES, PICK, TOO_LARGE, check_key, notice, open_image, page
 
 NEW_CASE = ('Start a case. Returns its case_id and the address of a page where the user puts the image themselves: an image in the '
             'conversation does not reach the tools. Call it first, give the user the address, and go on when they say the image is there. '
@@ -83,9 +83,10 @@ class Desk:
     public_url          the address this server is reached at from outside, for the pages of the cases
     show_image          True: Claude is sent a copy of the image with the first tool's answer
     require_validated   True: a case goes out only on limits set by `calibrate`
-    keep                seconds a case is kept from its beginning; max_cases: how many at once (the oldest go first)"""
+    keep                seconds a case is kept from its beginning; max_cases: how many at once (the oldest go first)
+    clock               the time of day: time.monotonic stands still while a Mac sleeps, and a case would outlive its hour by the night"""
 
-    def __init__(self, tools, public_url='http://127.0.0.1:8000', show_image=False, require_validated=False, keep=3600, max_cases=100, clock=time.monotonic):
+    def __init__(self, tools, public_url='http://127.0.0.1:8000', show_image=False, require_validated=False, keep=3600, max_cases=100, clock=time.time):
         self.agent = Agent(None, tools, require_validated=require_validated)     # no model of its own: it holds the tools and the guard
         self.by_name = {t.name: t for t in self.agent.tools}
         if 'new_case' in self.by_name:
@@ -120,6 +121,12 @@ class Desk:
         for case_id in list(self.cases)[:max(0, len(self.cases) - self.max_cases)]:
             del self.cases[case_id]
 
+    def tidy(self, stop, every=1.0):
+        """`forget` on time, until stop (a threading.Event) is set: nobody has to call before an image goes"""
+        while not stop.wait(every):
+            with self.lock:
+                self.forget()
+
     def new_case(self):
         case = dict(id=secrets.token_hex(10), began=self.clock(), image=None, thumb=None, shown=False, answers={}, verdicts={}, result=None)
         self.cases[case['id']] = case
@@ -138,7 +145,9 @@ class Desk:
             if case['answers'] or case['result']:                                # what the tools measured belongs to the image they were given
                 raise ValueError('This case has been examined already. Ask Claude for a new case for another image.')
             image = open_image(data)
-            case['image'], case['thumb'] = image, small_copy(image, 112)
+            if self.show_image:
+                eight_bits(image)
+            case['image'], case['thumb'] = data, small_copy(image)               # kept as it came: unfolded, a photograph of 6 MB takes 180
             return 'The image is here. Go back to Claude and say so.'
 
     def call(self, name, arguments):
@@ -162,16 +171,17 @@ class Desk:
                 return self.outcome(case), None
             if case['image'] is None:
                 return {'error': 'case %s has no image yet: the user puts it at %s' % (case['id'], self.address(case))}, None
+            show = self.show_image and not case['shown']
+            image = open_image(case['image']) if show or name not in case['answers'] else None
             if name not in case['answers']:                                      # asked again, a tool gives its first answer again
                 try:
-                    answer, verdicts = self.by_name[name].run({'id': case['id'], 'image': case['image']})
+                    answer, verdicts = self.by_name[name].run({'id': case['id'], 'image': image})
                 except Exception as error:                                       # the network could not read this image
                     return {'error': 'the tool could not read the image: %s' % error}, None
                 case['answers'][name] = answer
                 case['verdicts'].update(verdicts)
-            show = self.show_image and not case['shown']
             case['shown'] = case['shown'] or show
-            return case['answers'][name], picture(case['image']) if show else None
+            return case['answers'][name], picture(image) if show else None
 
     def where(self):
         """where an image goes, in a sentence for the one who is about to send it"""
@@ -289,7 +299,7 @@ def application(desk, key):
                 parts.append(chunk)
                 size += len(chunk)
                 if size > MAX_BYTES:
-                    return PlainTextResponse('The image is larger than %d MB.' % (MAX_BYTES >> 20), 413, anywhere)
+                    return PlainTextResponse(TOO_LARGE, 413, anywhere)
         try:
             return PlainTextResponse(await anyio.to_thread.run_sync(desk.put_image, case_id, b''.join(parts)), 200, anywhere)
         except LookupError as error:
@@ -325,4 +335,9 @@ def serve(tools, host='127.0.0.1', port=8000, public_url=None, key=None, **optio
     print('The connector for Claude. Whoever has this address can use the tools: keep it to yourself.\n  %s/%s/mcp' % (public_url, key))
     if not public_url.startswith('https://'):
         print('Claude cannot reach this address: it needs one on the internet, over https. Start again with that address as the public url.')
-    uvicorn.run(app, host=host, port=port, log_level='warning')                 # no line per request: the addresses hold the key and the cases
+    stop = threading.Event()
+    threading.Thread(target=desk.tidy, args=(stop,), daemon=True).start()
+    try:
+        uvicorn.run(app, host=host, port=port, log_level='warning')             # no line per request: the addresses hold the key and the cases
+    finally:
+        stop.set()

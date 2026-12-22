@@ -141,3 +141,84 @@ def test_a_tool_from_a_card_in_the_agent(tmp_path):
     tool.set_limits(0.05, 0.71)
     r = Agent(MockLLM(), [tool]).run(np.zeros((2, 2, 3), np.uint8))
     assert (r['action'], r['findings_present'], r['findings_absent']) == ('report', ['Cardiomegaly'], ['Effusion'])
+
+
+# ------------------------------------------------------------------ a torch network: the same draws for every case, the images it knows
+TORCH = """
+    import torch
+    from medgemma_tools.torch_tools import GaussianWeights
+
+    class Brightness(torch.nn.Module):
+        # the features are the point at the angle that belongs to the brightness: 0 degrees for black, 90 for white. One output, drawn weights
+        def __init__(self):
+            super().__init__()
+            self.head = torch.nn.Linear(2, 1, bias=False)
+            torch.nn.init.zeros_(self.head.weight)
+
+        def forward(self, x):
+            angle = x.mean((1, 2, 3)) * torch.pi / 2
+            return self.head(torch.stack([torch.cos(angle), torch.sin(angle)], 1))
+
+    def load(checkpoint):
+        net = Brightness()
+        GaussianWeights(net, {'head.weight': 0.1})
+        return net
+
+    def tensor(image):
+        import numpy as np
+        return torch.from_numpy(np.asarray(image.convert('L'), dtype=np.float32))[None] / 255
+"""
+TORCH_CARD = """
+name: read_brightness
+description: Reads one image.
+labels: [bright]
+loader: {module}:load
+checkpoint: weights.txt
+preprocess: {module}:tensor
+samples: 5
+"""
+
+
+def torch_card(tmp_path, **keys):
+    pytest.importorskip('torch')
+    (tmp_path / 'weights.txt').write_text(keys.pop('weights', 'stage 3'), encoding='utf-8')
+    return write(tmp_path, card=TORCH_CARD, loader=TORCH, **keys)
+
+
+def grey(brightness):
+    from PIL import Image
+    return Image.new('L', (4, 4), brightness)
+
+
+def test_a_card_can_fix_the_draws(tmp_path):
+    first, second, free = (tool_from_card(torch_card(tmp_path, **how)) for how in (dict(seed=4), dict(seed=4), {}))
+    ask = lambda tool: tool.samples({'id': '1', 'image': grey(100)})[:, 0].tolist()  # noqa: E731
+    assert ask(first) == ask(first) == ask(second) and len(set(ask(first))) == 5 and ask(free) != ask(free)
+    # the limits belong to these draws, and without a seed a tool bears the name it had
+    assert first.made_from()['seed'] == first.describe()['seed'] == 4 and 'seed' not in free.made_from() and 'seed' not in free.describe()
+    limits = first.calibrate(np.random.default_rng(0).random((5, 20, 1)), np.arange(20)[:, None] % 2)
+    with pytest.raises(ValueError, match='calibrate again'):
+        free.use_limits(limits)
+
+
+def test_a_seed_is_for_a_network_not_for_a_function(tmp_path):
+    with pytest.raises(ValueError, match='seed is for a torch network'):
+        tool_from_card(write(tmp_path, seed=4))
+
+
+def test_known_images_lie_next_to_the_card_and_belong_to_its_weights(tmp_path):
+    path = torch_card(tmp_path, seed=0)
+    made = tool_from_card(path).learn_known([{'image': grey(b)} for b in range(100, 160, 3)], refused=0.05)          # twenty, 1.06 degrees apart
+    made.save(tmp_path / 'card.known.npz')
+    tool = tool_from_card(path)
+    assert tool.known.limit == made.limit and tool_from_card(path, load_limits=False).known is None
+    assert [tool.run({'id': '1', 'image': grey(b)})[1]['bright'] for b in (130, 250)] == [None, 'refer']               # no limits: a known one has no verdict
+    with pytest.raises(ValueError, match=r'another share of refused cases \(0.05\) than the card names \(0.2\)'):
+        tool_from_card(torch_card(tmp_path, seed=0, refused=0.2))
+    other = torch_card(tmp_path, seed=0, known='elsewhere.npz')
+    with pytest.warns(UserWarning, match=r'the known images it names are not there \(.*elsewhere.npz\)'):          # the check is off, and nobody would know
+        assert tool_from_card(other).known is None
+    (tmp_path / 'card.known.npz').rename(tmp_path / 'elsewhere.npz')
+    assert tool_from_card(other).known.limit == made.limit
+    with pytest.raises(ValueError, match='make them again'):
+        tool_from_card(torch_card(tmp_path, seed=0, known='elsewhere.npz', weights='stage 4'))

@@ -1,0 +1,15 @@
+# A Bayesian network that reads fundus photographs. Its weights are not in this repository: README.md beside this card.
+name: classify_diabetic_retinopathy
+description: Reads one colour photograph of the retina and returns the probability of diabetic retinopathy, moderate or worse, with its uncertainty.
+modality: colour fundus photograph
+labels: ["diabetic retinopathy, moderate or worse"]
+
+loader: fundus:load                         # module:function, found next to this card (fundus.py)
+checkpoint: ${FUNDUS_DR}/weights_s3.pt      # FUNDUS_DR: the folder of the weights, from the environment
+preprocess: fundus:prepare
+samples: 30                                 # passes per case, each with weights of its own ...
+seed: 0                                     # ... the same 30 for every photograph: read twice, it gets the same numbers
+known: tool.known.npz                       # made by `medgemma-tools known`: a picture of something else goes to a doctor
+
+missed: 0.05                                # allowed: 5 % of the cases with it reported as free of it
+false_alarm: 0.05                           #          5 % of the cases without it reported as having it

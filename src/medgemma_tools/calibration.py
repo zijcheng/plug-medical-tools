@@ -26,6 +26,13 @@ person (people must be independent: one_per_person). For pooled hospitals: for t
 NOTHING is promised for another hospital, scanner or population; measure there (evaluate.py).
 A side on which no limit can be shown to hold stays closed (None): every such case is referred.
 
+Interval or probability? For each, `calibrate` writes down the share of the validation cases it decides without a doctor
+('decided'): of every finding, and of all findings at once, because a case goes out as a whole. Both keep the same allowed
+errors, so the larger share is the mark of the better measure of uncertainty. `by` chooses. If the averaged probability is
+right, no rule decides more cases than two limits on it (Sadinle et al., JASA 2019): what the weights do not know is in it
+already, because passes that disagree draw the average towards the middle. Each of the two holds with probability
+1 - delta; the one picked for its share on these same cases, with 1 - 2 delta.
+
 Before the limits are set, the probabilities are recalibrated on the same cases (two numbers per finding: slope and
 offset on the logit). The map rises with p, so it moves the ends of an interval as it moves the probability.
 """
@@ -75,6 +82,13 @@ def upper_bound(errors, n, delta):
     return np.where(some, betaincinv(errors + 1, np.where(some, n - errors, 1.0), 1 - delta), 1.0)
 
 
+def named(people):
+    """who each case is from: a case without a name (None) is from somebody of its own. None if no case has one"""
+    if people is None or all(who is None for who in people):
+        return None
+    return ['case %d, nobody named' % n if who is None else str(who) for n, who in enumerate(people)]
+
+
 def one_per_person(people, seed=0):
     """index of one case per person, a fixed draw"""
     order = np.random.RandomState(seed).permutation(len(people))
@@ -115,7 +129,7 @@ def calibrate(samples, y, findings, people=None, missed=0.05, false_alarm=0.05, 
 
     samples   [S, n, findings]: the probabilities of S passes for n validation cases (S = 1: a deterministic network)
     y         [n, findings]: 1 with the finding, 0 without, nan where it is not known (such a case is left out for that finding)
-    people    [n], optional: who each case is from; one case per person is kept
+    people    [n], optional: who each case is from; one case per person is kept, and every case that names nobody
     A finding whose limits cannot be set (the cases hold one answer only, or the network ranks them the wrong way round)
     stays closed on both sides and says why under 'problem': every case is referred for it."""
     samples, y = np.asarray(samples, dtype=np.float64), np.asarray(y, dtype=np.float64)
@@ -123,11 +137,13 @@ def calibrate(samples, y, findings, people=None, missed=0.05, false_alarm=0.05, 
         raise ValueError('expected samples [S, n, %d] and y [n, %d], got %s and %s' % (len(findings), len(findings), samples.shape, y.shape))
     if not np.isin(y[np.isfinite(y)], (0, 1)).all():
         raise ValueError('y must be 1 (finding present), 0 (absent) or nan (not known)')
+    people = named(people)
     keep = np.arange(len(y)) if people is None else one_per_person(people)
     raw, y = U.summarise(samples[:, keep], level), y[keep]
     modes = ('interval', 'probability') if len(samples) > 1 else ('probability',)
     out = dict(cases=int(len(keep)), samples=int(len(samples)), level=level,
                allowed=dict(missed=missed, false_alarm=false_alarm, delta=delta), findings={})
+    every = {by: np.ones(len(keep), dtype=bool) for by in modes}                 # the cases that are decided for all findings so far
     for j, finding in enumerate(findings):
         known = np.isfinite(y[:, j])
         truth = y[known, j] == 1
@@ -136,11 +152,14 @@ def calibrate(samples, y, findings, people=None, missed=0.05, false_alarm=0.05, 
             if not (truth.any() and (~truth).any()):
                 raise ValueError('the validation cases hold only one answer for it')
             ab = fit_recalibration(raw['p'][known, j], truth)
-            case = {k: None if raw[k] is None else recalibrate(raw[k][known, j], ab) for k in ('p', 'low', 'high')}
+            case = {k: None if raw[k] is None else recalibrate(raw[k][:, j], ab) for k in ('p', 'low', 'high')}
             # the tool's allowed chance of wrong limits, delta, is shared between its findings
-            limits = {by: list(set_limits(*ends(case, by), truth, missed, false_alarm, delta / len(findings))) for by in modes}
-            one.update(recalibration=list(ab), limits=limits)
+            limits = {by: list(set_limits(*(end[known] for end in ends(case, by)), truth, missed, false_alarm, delta / len(findings))) for by in modes}
+            decided = {by: decide(*ends(case, by), limits[by]) != 'refer' for by in modes}
+            one.update(recalibration=list(ab), limits=limits, decided={by: float(decided[by].mean()) for by in modes})
         except ValueError as problem:
-            one.update(recalibration=None, limits={by: [None, None] for by in modes}, problem=str(problem))
+            decided = {by: np.zeros(len(keep), dtype=bool) for by in modes}
+            one.update(recalibration=None, limits={by: [None, None] for by in modes}, decided={by: 0.0 for by in modes}, problem=str(problem))
+        every = {by: every[by] & decided[by] for by in modes}
         out['findings'][finding] = one
-    return out
+    return dict(out, decided={by: float(every[by].mean()) for by in modes})

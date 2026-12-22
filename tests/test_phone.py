@@ -4,21 +4,32 @@ The 'network' is the brightness of the image, as tests/helpers.py makes it: with
 brightness 230 (0.902) is present, one of 128 (0.502) goes to a doctor, one of 10 (0.039) is absent. The model is the
 stand-in that does as the tools say, unless a test says otherwise.
 """
+import inspect
+import io
 import json
+import re
+import shutil
 import socket
+import subprocess
+import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
 import pytest
+from PIL import Image
 
 from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, png
 from medgemma_tools import Agent, ClassifierTool, MockLLM
 from medgemma_tools import phone as P
-from medgemma_tools.llm import ScriptedLLM
+from medgemma_tools.llm import OpenAIServer, ScriptedLLM
+from medgemma_tools.pages import AGAIN, PICK, open_image
+from medgemma_tools.tunnel import Tunnel
+from test_tunnel import ADDRESS, NAMED, REGISTERED, STAY, stand_in
 
-KEY = 'key-of-the-tests'
+KEY = 'key-of-the-tests'                                                     # 16 characters: long enough for online too
 
 
 def cases_of(tool=None, llm=None, **how):
@@ -34,7 +45,8 @@ def test_an_image_from_the_phone_to_its_result_card():
     case_id = cases.put_image(png(BRIGHT))
     page, found = cases.page(case_id)
     assert found and 'Reading the image' in page and 'The model is at work on this image.' in page
-    assert '<meta http-equiv="refresh" content="3">' in page and 'data:image/png;base64,' in page       # it asks again by itself, and shows what was sent
+    assert '<noscript><meta http-equiv="refresh" content="3"></noscript>' in page and 'setTimeout(go, 3 * 1000)' in page      # it asks again by itself ...
+    assert 'data:image/png;base64,' in page                                                             # ... and shows what was sent
     assert cases.read_next(wait=0) is True and cases.read_next(wait=0) is False                         # read; nothing else waits
 
     page, found = cases.page(case_id)
@@ -62,6 +74,31 @@ def test_what_the_model_wrote_stands_under_the_card():
                   '&lt;|channel&gt;thought\nEvery tool has answered. I decide.', 'The instructions to the model'):
         assert words in page, words
     assert page.count('data:image/png;base64,') == 1                        # the small copy on the result card, and no other picture
+
+
+def test_the_page_shows_what_has_been_said_while_the_model_is_at_work():
+    here, go, now = threading.Event(), threading.Event(), [0.0]
+
+    class Slow(MockLLM):
+        def __call__(self, messages, tools):
+            if len(messages) > 2:                                            # its second turn: the tool has answered, the decision is still to come
+                here.set()
+                go.wait(20)
+            return MockLLM.__call__(self, messages, tools)
+    cases = cases_of(llm=Slow(), clock=lambda: now[0])
+    case_id = cases.put_image(png(BRIGHT))
+    now[0] = 30.0                                                            # it waited half a minute before the model got to it
+    reader = threading.Thread(target=cases.read_next, kwargs=dict(wait=0), daemon=True)
+    reader.start()
+    assert here.wait(20)
+    now[0] = 72.0
+    page = cases.page(case_id)[0]
+    go.set()
+    assert 'Reading the image' in page and 'The model is at work on this image. 42 s so far.' in page and 'http-equiv="refresh"' in page and 'Reported' not in page
+    assert 'The model, turn 1' in page and 'classify_lesion answered' in page and '&quot;probability&quot;: 0.902' in page and 'The model, turn 2' not in page
+    reader.join(20)
+    page = cases.page(case_id)[0]
+    assert 'Reported: lesion' in page and page.count('The model, turn 1') == 1 and 'The model, turn 2' in page and 'http-equiv="refresh"' not in page
 
 
 def test_the_words_of_the_model_cannot_change_the_page():
@@ -103,6 +140,7 @@ def test_images_are_read_in_the_order_they_came():
         now[0] += 1
     assert 'The model is at work on this image.' in cases.page(ids[0])[0]
     assert '1 image before this one.' in cases.page(ids[1])[0] and '2 images before this one.' in cases.page(ids[2])[0]
+    assert 's so far.' not in ''.join(cases.page(i)[0] for i in ids)         # nobody has begun yet
     cases.read_next(wait=0)
     assert cases.cases[ids[0]]['result'] is not None and cases.cases[ids[1]]['result'] is None
     assert 'The model is at work on this image.' in cases.page(ids[1])[0] and '1 image before this one.' in cases.page(ids[2])[0]
@@ -163,7 +201,7 @@ def http(method, address, data=None, headers=None):
         return error.code, error.read().decode('utf-8'), {k.lower(): v for k, v in error.headers.items()}
 
 
-def test_served_to_a_phone(monkeypatch):
+def test_served_to_a_phone(monkeypatch, capsys):
     """The whole road: the page on a port of this machine, the phone's side as plain requests."""
     httpd, cases, address = P.server(Agent(MockLLM(), [brightness_tool()]), host='127.0.0.1', port=0, key=KEY)
     stop = threading.Event()
@@ -181,7 +219,7 @@ def test_served_to_a_phone(monkeypatch):
         assert http('PUT', address, b'not an image')[:2] == (400, 'This is no image the server can open. PNG and JPEG are safe choices.')
         with monkeypatch.context() as smaller:
             smaller.setattr(P, 'MAX_BYTES', 50)
-            assert http('PUT', address, png(DARK))[:2] == (413, 'The image is larger than 0 MB.')
+            assert http('PUT', address, png(DARK))[:2] == (413, 'The image is larger than 20 MB.')
         status, text, headers = http('PUT', address, png(DARK))              # the phone sends the image and is told where its case is
         assert status == 201 and headers['location'].startswith('/%s/case/' % KEY)
         case_id = headers['location'].rsplit('/', 1)[1]
@@ -200,8 +238,35 @@ def test_served_to_a_phone(monkeypatch):
         for path in ('/', '/%s/' % other, '/%s/case/%s' % (KEY, case_id)):
             assert http('PUT', base + path, png(BRIGHT))[0] == 404, path
         assert http('GET', '%s/%s/case/%s' % (base, KEY, '0' * 20))[0] == 404 and len(cases.cases) == 1
+        assert KEY not in ''.join(capsys.readouterr())                       # no line per request: in a log it would open every result to whoever reads it
     finally:
         stop.set()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again():
+    now = [0.0]
+    httpd, cases, _ = P.server(Agent(MockLLM(), [brightness_tool()]), host='127.0.0.1', port=0, key=KEY, keep=600, clock=lambda: now[0])
+    beats, tidy = [], httpd.service_actions
+    httpd.service_actions = lambda: tidy() or beats.append(now[0])              # counts how often the server's own beat has come by
+    thread = threading.Thread(target=httpd.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
+    thread.start()
+
+    def beat():
+        since = len(beats)
+        for _ in range(500):
+            if len(beats) >= since + 2:                                      # one that began after this call
+                return True
+            threading.Event().wait(0.01)
+    try:
+        read, waiting = cases.put_image(png(BRIGHT)), cases.put_image(png(BRIGHT))
+        assert cases.read_next(wait=0) and cases.cases[read]['thumb'] is not None and cases.cases[waiting]['image'] is not None
+        now[0] = 600.0
+        assert beat() and list(cases.cases) == [read, waiting]               # an hour, here ten minutes, is what the page promises: not less
+        now[0] = 600.1
+        assert beat() and cases.cases == {}                                  # no request came
+    finally:
         httpd.shutdown()
         httpd.server_close()
 
@@ -240,3 +305,307 @@ def test_the_command_line_serves_the_page(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert served[1][0] == '0.0.0.0' and 'Open this on a phone in the same network as this machine.' in out
     assert '\n  http://%s:%d/' % (P.lan_address(), served[1][1]) in out
+
+
+# ------------------------------------------------------------------ online
+def test_the_page_says_which_way_an_image_goes():
+    here, there = OpenAIServer('http://127.0.0.1:8080/v1', 'm'), OpenAIServer('https://gpu.example.org/v1', 'm')
+    say = lambda through=None, llm=None, **how: P.Cases(Agent(llm or MockLLM(), [brightness_tool()], **how), KEY, through).page()[0]  # noqa: E731
+    near, far = say(), say('Cloudflare')
+    assert 'It is read on the machine this page comes from.' in near and 'internet' not in near and 'Send only an image' not in near
+    assert 'It goes over the internet, through Cloudflare, which can see it, to the machine that reads it, and is forgotten there within 60 minutes.' in far
+    assert 'Send only an image you may send this way, without a name on it.' in far and 'read on the machine this page comes from' not in far
+    # a language model on another machine is shown the image: the page says that too, near by or online, unless the agent keeps the image from it
+    assert say(llm=here) == near
+    for page in (say(llm=there), say('Cloudflare', there)):
+        assert 'The language model that looks at it runs at gpu.example.org.' in page and 'Send only an image' in page
+    assert say(llm=there, see_image=False) == near
+
+
+def test_online_the_lock_is_a_long_one_and_only_the_tunnel_is_listened_to():
+    agent = Agent(MockLLM(), [brightness_tool()])
+    with pytest.raises(ValueError, match='16 or more'):
+        P.server(agent, port=0, key='fifteen-letters', through='Cloudflare')
+    httpd, cases, address = P.server(agent, port=0, through='Cloudflare')
+    httpd.server_close()
+    assert len(cases.key) == 24 and httpd.server_address[0] == '127.0.0.1' and address == 'http://127.0.0.1:%d/%s/' % (httpd.server_address[1], cases.key)
+
+
+def test_an_address_of_ones_own(monkeypatch, capsys):
+    agent = Agent(MockLLM(), [brightness_tool()])
+    monkeypatch.setattr(ThreadingHTTPServer, 'serve_forever', lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    P.serve(agent, port=0, key=KEY, public_url='https://eyes.example.org/')
+    out = capsys.readouterr().out
+    assert re.search(r'Your tunnel or host has to lead from there to this page at http://127\.0\.0\.1:[1-9][0-9]*\n', out)
+    assert 'Open this anywhere.' in out and '\n  https://eyes.example.org/%s/\n' % KEY in out and 'Images come through eyes.example.org, are read here' in out
+    with pytest.raises(ValueError, match='over https'):
+        P.serve(agent, port=0, key=KEY, public_url='http://eyes.example.org')
+    with pytest.raises(ValueError, match='one of the two'):
+        P.serve(agent, port=0, key=KEY, public_url='https://eyes.example.org', online=True)
+
+
+def test_online_from_the_tunnel_to_the_card_and_the_end_of_both(tmp_path, monkeypatch, capsys):
+    """The page is served behind a stand-in tunnel; a phone's requests come to the address the tunnel leads to. Then the tunnel breaks."""
+    program, noted = stand_in(tmp_path, NAMED, REGISTERED, STAY)
+    opened = []
+    monkeypatch.setattr(P, 'Tunnel', lambda target: opened.append(Tunnel(target, program=program)) or opened[-1])
+    page = threading.Thread(target=P.serve, args=(Agent(MockLLM(), [brightness_tool()]),), kwargs=dict(port=0, key=KEY, online=True), daemon=True)
+    page.start()
+    for _ in range(500):
+        if opened and opened[0].connected:
+            break
+        threading.Event().wait(0.02)
+    base = noted()['arguments'][-1]                                          # where the tunnel leads to: this machine alone
+    assert base.startswith('http://127.0.0.1:')
+    status, _, headers = http('PUT', '%s/%s/' % (base, KEY), png(BRIGHT))
+    assert status == 201
+    for _ in range(500):
+        text = http('GET', base + headers['location'])[1]
+        if 'Reading the image' not in text:
+            break
+        threading.Event().wait(0.02)
+    assert 'Reported: lesion' in text and 'What the model wrote' in text
+    opened[0].process.kill()                                                 # the tunnel breaks: nobody can reach the page any more, so it ends and says so
+    page.join(20)
+    out = capsys.readouterr().out
+    assert not page.is_alive() and '\n  %s/%s/\n' % (ADDRESS, KEY) in out and 'Images come through Cloudflare, are read here' in out
+    assert 'The tunnel has closed, and with it the address.' in out
+
+
+def test_the_end_of_the_page_is_the_end_of_the_tunnel(tmp_path, monkeypatch, capsys):
+    program, _ = stand_in(tmp_path, NAMED, REGISTERED, STAY)
+    opened = []
+    monkeypatch.setattr(P, 'Tunnel', lambda target: opened.append(Tunnel(target, program=program)) or opened[-1])
+    monkeypatch.setattr(ThreadingHTTPServer, 'serve_forever', lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    P.serve(Agent(MockLLM(), [brightness_tool()]), online=True)
+    assert not opened[0].target.endswith(':8000')                                                                 # any free port: another program may have that one
+    assert opened[0].process.poll() is not None and 'The tunnel has closed' not in capsys.readouterr().out        # closed by the page: that is no news
+
+
+def test_the_address_as_a_code_for_the_camera(monkeypatch, capsys):
+    np, cv2 = pytest.importorskip('numpy'), pytest.importorskip('cv2')
+    pytest.importorskip('qrcode')
+
+    def read(text):
+        """the letters of the terminal as a picture, read by OpenCV as a camera would"""
+        rows, begin, end = [], '\x1b[30;107m', '\x1b[0m'                       # black on white, whatever the colours of the terminal are
+        for line in [line for line in text.split('\n') if line.startswith(begin)]:
+            letters = line[len(begin):-len(end)]
+            rows += [[c in '▀█' for c in letters], [c in '▄█' for c in letters]]
+        for size in (4, 6, 8):                                               # OpenCV misses a good code at one size now and then, and reads it at another
+            dark = np.kron(np.array(rows), np.ones((size, size))) > 0
+            found = cv2.QRCodeDetector().detectAndDecode(np.where(dark, 0, 255).astype(np.uint8))[0]
+            if found:
+                break
+        return found
+
+    agent = Agent(MockLLM(), [brightness_tool()])
+    monkeypatch.setattr(ThreadingHTTPServer, 'serve_forever', lambda self: (_ for _ in ()).throw(KeyboardInterrupt))
+    how = dict(port=0, key=KEY, host='127.0.0.1', public_url='https://five-made-up-words-here.trycloudflare.com')
+    P.serve(agent, **how)
+    assert '\x1b' not in capsys.readouterr().out                             # into a file: no code
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    P.serve(agent, **how)
+    assert read(capsys.readouterr().out) == 'https://five-made-up-words-here.trycloudflare.com/%s/' % KEY
+    P.serve(agent, port=0, key=KEY)                                          # in the network of this machine too ...
+    out = capsys.readouterr().out
+    assert '\n  %s\n' % read(out) in out
+    P.serve(agent, port=0, key=KEY, host='127.0.0.1')                        # ... but not where no phone comes
+    assert '\x1b' not in capsys.readouterr().out
+    monkeypatch.setitem(sys.modules, 'qrcode', None)                         # not installed: the address alone
+    P.serve(agent, **how)
+    out = capsys.readouterr().out
+    assert '\x1b' not in out and 'https://five-made-up-words-here.trycloudflare.com/%s/' % KEY in out
+
+
+def test_a_port_that_is_taken_is_said_in_words(monkeypatch):
+    from medgemma_tools import cli
+    monkeypatch.setattr(cli, 'make_agent', lambda a: pytest.fail('the model was loaded first'))
+    with socket.socket() as other:
+        other.bind(('127.0.0.1', 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with pytest.raises(SystemExit, match='Port %d is taken by another program on this machine. Another one: --port %d' % (port, port + 1)):
+            cli.main(['phone', '--tool', 'card.yaml', '--host', '127.0.0.1', '--port', str(port)])
+    with pytest.raises(OSError):                                             # another fault of the address keeps its trace
+        cli.main(['phone', '--tool', 'card.yaml', '--host', '203.0.113.7', '--port', '0'])
+
+
+def test_only_a_missing_tunnel_is_said_without_a_trace(monkeypatch):
+    from medgemma_tools import cli
+
+    def broken(a):
+        raise RuntimeError('size mismatch for head.weight')
+    monkeypatch.setattr(cli, 'make_agent', broken)
+    with pytest.raises(RuntimeError, match='size mismatch'):                 # not a SystemExit: where it came from is worth knowing
+        cli.main(['phone', '--tool', 'card.yaml'])
+
+
+@pytest.mark.filterwarnings('ignore:no limits for')
+def test_what_the_command_line_is_told_reaches_the_page_and_its_agent(tmp_path, monkeypatch, capsys):
+    from medgemma_tools import cli
+    module = 'brightness_' + tmp_path.name.replace('-', '_')
+    (tmp_path / (module + '.py')).write_text('import numpy as np\n\n\ndef load():\n    return lambda image: [np.asarray(image).mean() / 255]\n', encoding='utf-8')
+    (tmp_path / 'card.yaml').write_text('name: classify_lesion\ndescription: Reads one photograph.\nlabels: [lesion]\nloader: %s:load\n' % module, encoding='utf-8')
+    served, make = [], cli.make_agent
+    monkeypatch.setattr(cli, 'make_agent', lambda a: served.append(make(a)) or served[-1])
+    monkeypatch.setattr(ThreadingHTTPServer, 'serve_forever', lambda self: served.append(self.server_address) or (_ for _ in ()).throw(KeyboardInterrupt))
+    for how in ([], ['--public-url', 'https://eyes.example.org', '--second-try', '--require-validated', '--blind']):
+        cli.main(['phone', '--tool', str(tmp_path / 'card.yaml'), '--llm', 'mock', '--port', '0'] + how)
+    out = capsys.readouterr().out
+    assert [(a.second_try, a.require_validated, a.see_image) for a in served[::2]] == [(False, False, True), (True, True, False)]
+    assert [address[0] for address in served[1::2]] == ['0.0.0.0', '127.0.0.1'] and 'https://eyes.example.org/' in out          # behind an address of one's own: the tunnel alone
+
+
+def test_near_by_and_online_at_once_the_tunnel_does_not_lead_to_another_program():
+    with socket.socket() as other:                                           # a notebook, say, that listens to this machine alone
+        other.bind(('127.0.0.1', 0))
+        other.listen()
+        for how in (dict(online=True), dict(public_url='https://eyes.example.org')):
+            with pytest.raises(OSError):
+                P.check(host='0.0.0.0', port=other.getsockname()[1], **how)
+
+
+def test_online_without_the_program_is_said_before_the_model_is_loaded(monkeypatch):
+    from medgemma_tools import cli, tunnel
+    monkeypatch.setattr(tunnel.shutil, 'which', lambda program: None)
+    monkeypatch.setattr(cli, 'make_agent', lambda a: pytest.fail('the model was loaded first'))
+    with pytest.raises(SystemExit, match='brew install cloudflared'):
+        cli.main(['phone', '--tool', 'card.yaml', '--online'])
+
+
+@pytest.mark.parametrize('how, said', [(['--key', 'abc'], '8 or more'), (['--key', 'fifteen-letters', '--public-url', 'https://eyes.example.org'], '16 or more'),
+                                       (['--public-url', 'eyes.example.org'], 'over https'), (['--public-url', 'https://example.org/eyes/'], 'without a path')])
+def test_a_wrong_address_is_said_before_the_model_is_loaded(monkeypatch, how, said):
+    from medgemma_tools import cli
+    monkeypatch.setattr(cli, 'make_agent', lambda a: pytest.fail('the model was loaded first'))
+    with pytest.raises(SystemExit, match=said):
+        cli.main(['phone', '--tool', 'card.yaml', '--port', '0'] + how)
+
+
+# ------------------------------------------------------------------ what is sent
+def test_an_image_waits_as_it_was_sent_and_is_opened_when_its_turn_comes():
+    cases = P.Cases(Agent(MockLLM(), [brightness_tool()]), KEY)
+    sent = png(BRIGHT)
+    case_id = cases.put_image(sent)
+    assert cases.cases[case_id]['image'] is sent                             # unfolded, a hundred photographs of a phone would fill the memory of the machine
+    assert cases.read_next() and cases.cases[case_id]['result']['findings_present'] == ['lesion'] and cases.cases[case_id]['image'] is None
+
+
+def test_images_that_arrive_together_are_unfolded_one_after_the_other(monkeypatch):
+    at_work, most = [], []
+
+    def slow(data):                                                          # 35 KB can unfold to 47 MB: eight of them at once took 650
+        at_work.append(data)
+        most.append(len(at_work))
+        time.sleep(0.02)
+        at_work.pop()
+        return Image.new('RGB', (8, 8))
+    monkeypatch.setattr(P, 'open_image', slow)
+    cases = cases_of()
+    senders = [threading.Thread(target=cases.put_image, args=(b'an image',)) for _ in range(6)]
+    for step in (threading.Thread.start, threading.Thread.join):
+        for sender in senders:
+            step(sender)
+    assert len(cases.cases) == 6 and most == [1] * 6
+
+
+def test_the_hour_goes_on_while_the_machine_sleeps():
+    # time.monotonic stands still on a Mac whose lid is closed: what was sent in the evening would still be there in the morning
+    assert inspect.signature(P.Cases).parameters['clock'].default is time.time
+
+
+def test_an_image_the_model_cannot_be_shown_is_refused_at_once():
+    np = pytest.importorskip('numpy')
+    buffer = io.BytesIO()
+    Image.fromarray(np.full((8, 8), 2600, dtype=np.uint16)).save(buffer, 'PNG')          # 16 bits a pixel: shown to the model, it would be all white
+    with pytest.raises(ValueError, match='16 bits a pixel'):
+        P.Cases(Agent(MockLLM(), [brightness_tool()]), KEY).put_image(buffer.getvalue())
+    cases = P.Cases(Agent(MockLLM(), [brightness_tool()], see_image=False), KEY)          # a tool that reads it itself still gets it
+    assert cases.put_image(buffer.getvalue()) in cases.cases
+
+
+def test_no_other_program_is_started_on_what_a_stranger_sent(monkeypatch):
+    from PIL import EpsImagePlugin
+    started, page_of_postscript = [], io.BytesIO()
+    Image.new('RGB', (8, 8), (200, 30, 30)).save(page_of_postscript, 'EPS')
+    monkeypatch.setattr(EpsImagePlugin, 'Ghostscript', lambda *how, **more: started.append(how) or Image.new('RGB', (8, 8)).im)
+    Image.open(io.BytesIO(page_of_postscript.getvalue())).load()
+    assert len(started) == 1                                                 # Pillow itself does start it
+    with pytest.raises(ValueError, match='no image the server can open'):
+        open_image(page_of_postscript.getvalue())
+    assert len(started) == 1
+    for kind in ('PNG', 'JPEG', 'WEBP', 'TIFF', 'BMP'):
+        buffer = io.BytesIO()
+        Image.new('RGB', (8, 8), (200, 30, 30)).save(buffer, kind)
+        assert open_image(buffer.getvalue()).size == (8, 8)
+
+
+BROWSER = """
+const page = {file: {}, said: {}, pick: {}}, done = [], out = [];
+const document = {getElementById: id => page[id]}, location = {href: 'here', assign: to => done.push('to ' + to), reload: () => done.push('again')};
+let answer;
+const fetch = async (address, how) => { done.push('sent ' + how.body.name); if (!answer) throw new TypeError('Load failed'); return answer; };
+SCRIPT
+const answers = (status, kind, text, more) => ({ok: status < 300, status, text: async () => text, headers: {get: name => ({'Content-Type': kind, ...more})[name] || null}});
+(async () => {
+  for (const [size, what] of [
+      [5, answers(201, 'text/plain; charset=utf-8', 'The image is here.', {Location: '/key/case/1'})],
+      [5, answers(200, 'text/plain; charset=utf-8', 'The image is here.')],
+      [5, null],
+      [5, answers(400, 'text/plain; charset=utf-8', 'This is no image.')],
+      [5, answers(502, 'text/html', '<!DOCTYPE html> Bad gateway')],
+      [5, answers(530, 'text/plain', 'error code: 1033')],
+      [20971521, null]]) {
+    answer = what; done.length = 0; page.said.textContent = '';
+    page.file.files = [{name: 'photo.jpg', size}]; page.file.value = 'photo.jpg';
+    await page.file.onchange();
+    out.push([page.said.textContent, page.file.value, done.join(', ')]);
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_the_button_says_what_went_wrong_and_takes_the_same_image_again(tmp_path):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed: the script of the page is not run')
+    script = PICK.split('<script>')[1].split('</script>')[0]
+    (tmp_path / 'page.js').write_text(BROWSER.replace('SCRIPT', script), encoding='utf-8')
+    done = subprocess.run([node, str(tmp_path / 'page.js')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    lost = 'The image could not be sent. Try again.'
+    assert json.loads(done.stdout) == [
+        ['Sending the image ...', '', 'sent photo.jpg, to /key/case/1'], ['Sending the image ...', '', 'sent photo.jpg, again'],
+        [lost, '', 'sent photo.jpg'],                                        # no connection. The choice is emptied: the same image can be chosen again
+        ['This is no image.', '', 'sent photo.jpg'],
+        [lost, '', 'sent photo.jpg'], [lost, '', 'sent photo.jpg'],          # not this page's words but those of the tunnel before it
+        ['The image is larger than 20 MB.', '', '']]                         # said before it is sent for nothing
+
+
+# ------------------------------------------------------------------ the page that waits, run as a browser would
+WAITS = """
+const why = {textContent: 'as the page came'}, log = [], answers = ANSWERS;
+globalThis.setTimeout = (go, ms) => { log.push(ms); if (answers.length) go(); };            // no more answers: the time stands still
+globalThis.document = {querySelector: name => name === '.mgt-why' ? why : null};
+globalThis.location = {href: 'https://a.trycloudflare.com/key/case/1', reload: () => log.push('drawn anew')};
+globalThis.fetch = async where => { const status = answers.shift(); if (!status) throw new TypeError('Load failed'); log.push(status); return {status}; };
+process.on('exit', () => console.log(JSON.stringify([log, why.textContent])));
+SCRIPT
+"""
+
+
+@pytest.mark.parametrize('answers, log, said', [
+    ([200], [3000, 200, 'drawn anew'], 'as the page came'),
+    ([502, 0, 530, 200], [3000, 502, 3000, 3000, 530, 3000, 200, 'drawn anew'], 'There is no answer at the moment. This page keeps asking.'),     # 0: no connection
+    ([404], [3000, 404, 'drawn anew'], 'as the page came')])                 # the case has been forgotten: the page that says so is this server's own
+def test_a_page_that_waits_outlives_a_tunnel_that_is_away_for_a_moment(tmp_path, answers, log, said):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed: the script of the page is not run')
+    script = AGAIN.replace('SECONDS', '3').split('<script>')[1].split('</script>')[0]
+    (tmp_path / 'page.js').write_text(WAITS.replace('ANSWERS', json.dumps(answers)).replace('SCRIPT', script), encoding='utf-8')
+    done = subprocess.run([node, str(tmp_path / 'page.js')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [log, said]

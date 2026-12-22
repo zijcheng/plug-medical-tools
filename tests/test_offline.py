@@ -1,6 +1,7 @@
 """The app that runs on the phone (offline.py, web/): the network as a file with its randomness, the image as the phone
 prepares it, the rule alone, and the phone's arithmetic (web/core.js, run by node) against Python's."""
 import base64
+import contextlib
 import copy
 import hashlib
 import io
@@ -128,7 +129,10 @@ def app(tmp_path_factory):
     (folder / 'validation.csv').write_text('\n'.join(lines), encoding='utf-8')
     with pytest.MonkeyPatch.context() as patch:
         runtime = archive(folder, patch)
-        cli.main(['offline', str(folder / 'tool.yaml'), '--cases', str(folder / 'validation.csv'), '--out', str(folder / 'out'), '--runtime', runtime])
+        (folder / 'tool.known.npz').touch()
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            cli.main(['offline', str(folder / 'tool.yaml'), '--cases', str(folder / 'validation.csv'), '--out', str(folder / 'out'), '--runtime', runtime])
+        assert 'The tool refers images of another kind than those it knows. The app does not: the phone has no such check.' in said.getvalue()
     with open(folder / 'out' / 'config.json', encoding='utf-8') as f:
         return folder / 'out', json.load(f)
 
@@ -256,11 +260,23 @@ def test_an_ensemble_is_one_file_per_member(tmp_path, monkeypatch):
     with torch.no_grad():
         second[4].weight.fill_(2 / 32)
     tool = ClassifierTool.from_torch([bright(), second], 'classify_lesion', 'Reads one photograph of the skin.', ['lesion'], preprocess=to_tensor)
+    tool.learn_known([{'image': grey(v)} for v in range(150, 190)], refused=0.05)
     made = offline.export(tool, cases(), tmp_path / 'out', HOW, runtime=archive(tmp_path, monkeypatch), say=lambda text: None)
     assert sorted(f.name for f in (tmp_path / 'out').glob('model_*.onnx')) == ['model_0.onnx', 'model_1.onnx']
     x = (192 / 255 - 0.5) / 0.25
     assert np.allclose(made['tool'].predict(grey(192))[:, 0], [1 / (1 + np.exp(-3 * x)), 1 / (1 + np.exp(-2 * x))], atol=1e-5)
     assert made['limits']['samples'] == 2 and tool.limits is None                   # the limits are the app's; the tool itself is left as it was
+    assert made['tool'].known is None and tool.known is not None                    # the phone has no such check
+
+
+def test_the_phone_draws_as_the_tool_does_whoever_else_uses_its_network(tmp_path, monkeypatch):
+    network, how = bright(), dict(name='classify_lesion', description='Reads one photograph of the skin.', labels=['lesion'], preprocess=to_tensor)
+    tool = ClassifierTool.from_torch(network, samples=12, mc_dropout=True, **how)
+    ClassifierTool.from_torch(network, **how)                                       # the same one without dropout, made later to compare the two
+    twice = [case for case in cases() for _ in range(2)]                            # and two images of each of the 400 people, one without a name
+    twice[0] = {k: v for k, v in twice[0].items() if k != 'person'}
+    made = offline.export(tool, twice, tmp_path / 'out', HOW, runtime=archive(tmp_path, monkeypatch), say=lambda text: None)
+    assert len(np.unique(made['tool'].predict(grey(192)))) > 1 and made['limits']['cases'] == 401
 
 
 def test_a_large_network_goes_to_the_phone_in_parts(tmp_path, monkeypatch):

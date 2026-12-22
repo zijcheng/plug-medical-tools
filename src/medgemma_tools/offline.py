@@ -95,8 +95,8 @@ def check_how(how):
 
 def pixels(image):
     """[height, width, 3] 8-bit RGB, as a browser hands an image over: turned as its EXIF says, transparent parts on white"""
-    from PIL import Image, ImageOps
-    image = ImageOps.exif_transpose(as_image(image))
+    from PIL import Image
+    image = as_image(image)
     if image.mode not in ('1', 'L', 'LA', 'P', 'PA', 'RGB', 'RGBA', 'RGBX'):
         raise ValueError('a %s image: the phone reads 8-bit grey and colour images only, so nothing else can be validated for it' % image.mode)
     if 'A' in image.mode or 'transparency' in image.info:
@@ -376,6 +376,7 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
     runtime   a copy of the archive of onnxruntime-web, where this machine cannot fetch it
     Returns what was made: {'version', 'cases', 'limits', 'megabytes'}."""
     import torch
+    from .torch_tools import enable_dropout
     predict = tool.predict
     if not (hasattr(predict, 'models') and hasattr(predict, 'samples')):
         raise ValueError('offline: %s is a tool on a function. The phone runs the network itself, so the tool must be made from torch networks.' % tool.name)
@@ -386,6 +387,10 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
         old.unlink()
     shape = (1, 3 if how['colour'] == 'rgb' else 1, how['size'][0], how['size'][1])
     files = [out / ('model_%d.onnx' % i) for i in range(len(predict.models))]
+    for model in predict.models:                             # as this tool reads with it: another one on the same network may have switched its dropout
+        model.eval()
+        if predict.mc_dropout:
+            enable_dropout(model)
     random = [write_network(model, predict.activation, torch.zeros(shape, device=predict.device), path) for model, path in zip(predict.models, files)]
     say('%s: %d network%s written, %.1f MB' % (tool.name, len(files), '' if len(files) == 1 else 's', sum(f.stat().st_size for f in files) / 1e6))
     runner = Runner(files, predict.samples, how)
@@ -417,9 +422,9 @@ def export(tool, cases, out, how, title=None, runtime=None, missed=0.05, false_a
         len(p), checked, '' if told else ', which hardly differ there: their spread could not be compared'))
 
     twin = copy.copy(tool)                                   # the same tool on what the phone runs: its limits are its own
-    twin.predict, twin.limits = runner, None
+    twin.predict, twin.limits, twin.known = runner, None, None                   # the phone cannot tell which images the tool knows
     twin.version = dict(offline=hashlib.sha256(json.dumps([[checksum(f) for f in files], how, predict.samples], sort_keys=True).encode()).hexdigest()[:16])
-    limits = twin.calibrate(np.stack(p, 1), np.array(y), None if None in people else people, missed, false_alarm, delta)
+    limits = twin.calibrate(np.stack(p, 1), np.array(y), people, missed, false_alarm, delta)
 
     for name in PAGES:
         shutil.copyfile(WEB / name, out / name)

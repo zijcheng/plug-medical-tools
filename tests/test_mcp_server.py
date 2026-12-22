@@ -8,10 +8,14 @@ present from 0.71, by the interval):
     brightness 128:  128 / 255 = 0.502, interval [0.492, 0.511]: a doctor reads
     brightness  10:   10 / 255 = 0.039, interval [0.030, 0.049]: absent
 """
+import inspect
 import io
 import json
 import re
+import shutil
+import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -202,6 +206,22 @@ def test_a_photograph_is_read_as_it_was_held():
     desk.put_image(case_id, buffer.getvalue())
     desk.call('classify_lesion', {'case_id': case_id})
     assert seen == [((2, 4), 200)]                                           # 2 wide, 4 high; the lower left has come to the upper left
+    shown = desk.cases[case_id]['thumb']                                     # and so it stands on the page of the case
+    assert (shown.size, shown.getpixel((0, 0))) == ((2, 4), (200, 200, 200))
+
+
+def test_an_image_is_kept_as_it_was_sent_and_refused_if_claude_could_not_be_shown_it():
+    np = pytest.importorskip('numpy')
+    desk, sent = M.Desk(brightness_tool()), png(BRIGHT)
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, sent)
+    assert desk.cases[case_id]['image'] is sent                              # unfolded, it would take thirty times the memory until the decision
+    buffer = io.BytesIO()
+    Image.fromarray(np.full((8, 8), 2600, dtype=np.uint16)).save(buffer, 'PNG')
+    desk.put_image(case_id, buffer.getvalue())                               # 16 bits a pixel: for a tool that reads it itself ...
+    seeing = M.Desk(brightness_tool(), show_image=True)
+    with pytest.raises(ValueError, match='16 bits a pixel'):                 # ... but as a copy to look at it would be all white
+        seeing.put_image(seeing.call('new_case', {})[0]['case_id'], buffer.getvalue())
 
 
 def test_a_tool_that_fails_is_an_error_and_decides_nothing():
@@ -247,6 +267,36 @@ def test_cases_are_forgotten():
         desk.put_image(old, png(BRIGHT))
     ids = [desk.call('new_case', {})[0]['case_id'] for _ in range(4)]         # with the one of 599 s: five. The oldest two go.
     assert list(desk.cases) == ids[1:] and len(set(ids)) == 4 and all(len(i) == 20 for i in ids)
+
+
+def test_the_hour_goes_on_while_the_machine_sleeps():
+    assert inspect.signature(M.Desk).parameters['clock'].default is time.time      # time.monotonic stands still on a Mac whose lid is closed
+
+
+def test_a_case_is_forgotten_on_time_though_nobody_asks_again(monkeypatch):
+    uvicorn = pytest.importorskip('uvicorn')
+    now, seen, before = [0.0], [], set(threading.enumerate())
+
+    def run(desk, **how):                                                    # the server is up, and no request comes
+        examined(desk, BRIGHT)
+        now[0] = 600.0
+        threading.Event().wait(1.2)                                          # the beat of a second has come by: ten minutes are not over yet
+        seen.append(len(desk.cases))
+        now[0] = 600.1
+        for _ in range(500):
+            if not desk.cases:
+                break
+            threading.Event().wait(0.01)
+        seen.append(len(desk.cases))
+    monkeypatch.setattr(uvicorn, 'run', run)
+    monkeypatch.setattr(M, 'application', lambda desk, key: desk)
+    M.serve(brightness_tool(), keep=600, clock=lambda: now[0])
+    assert seen == [1, 0]
+    for _ in range(500):
+        if set(threading.enumerate()) <= before:
+            break
+        threading.Event().wait(0.01)
+    assert set(threading.enumerate()) <= before                              # the server has ended, and its beat with it
 
 
 def test_what_is_no_tool_and_no_case():
@@ -378,6 +428,57 @@ def test_the_page_in_the_conversation_loads_nothing_and_keeps_a_text_a_text():
     assert V.resource_meta('https://abc.example/some/path')['ui']['csp'] == {'connectDomains': ['https://abc.example']}
 
 
+FRAME = """
+class Element {
+  constructor(tag) { Object.assign(this, {tag, children: [], files: [], value: '', textContent: '', dataset: {}}); }
+  append(...more) { this.children.push(...more); }
+  replaceChildren(...only) { this.children = only; }
+  setAttribute() {}
+  getBoundingClientRect() { return {height: 100}; }
+  all() { return [this, ...this.children.flatMap(c => c.all())]; }
+}
+const main = new Element('main'), sent = [], posted = [];
+globalThis.document = {getElementById: () => main, createElement: tag => new Element(tag), querySelectorAll: () => [], documentElement: new Element('html')};
+globalThis.window = {parent: {postMessage: m => posted.push(m)}, addEventListener: () => {}};
+let answer;
+globalThis.fetch = async (address, how) => { sent.push(address + ' ' + how.body.name); if (!answer) throw new TypeError('Load failed'); return answer; };
+const answers = (status, kind, text) => ({ok: status < 300, status, text: async () => text, headers: {get: () => kind}});
+const part = name => main.all().find(e => e.tag === name || e.className === name);
+(0, eval)(SCRIPT + '; globalThis.take = take;');
+(async () => {
+  const out = [];
+  for (const [size, what] of [[5, null], [5, answers(502, 'text/html', '<!DOCTYPE html> Bad gateway')], [5, answers(400, 'text/plain; charset=utf-8', 'This is no image.')], [20971521, null],
+                              [5, answers(200, 'text/plain; charset=utf-8', 'The image is here.')]]) {
+    answer = what; sent.length = 0; posted.length = 0;
+    take({case_id: '7', page_for_the_image: 'https://tools/case/7'}, false, '');
+    const file = part('input');
+    file.files = [{name: 'photo.jpg', size}]; file.value = 'photo.jpg';
+    const done = file.onchange();
+    await Promise.race([done, new Promise(r => setTimeout(r, 50))]);         // told Claude, it waits for the app to answer
+    out.push([part('mgt-note mgt-said').textContent, file.value, sent.join(), posted.filter(m => m.method === 'ui/message').map(m => m.params.content[0].text).join()]);
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_the_button_in_the_conversation_says_what_went_wrong_and_takes_the_same_image_again(tmp_path):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed: the script of the page is not run')
+    script = V.view('One photograph.').split('<script>')[1].split('</script>')[0]
+    (tmp_path / 'frame.js').write_text(FRAME.replace('SCRIPT', json.dumps(script)), encoding='utf-8')
+    done = subprocess.run([node, str(tmp_path / 'frame.js')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    lost, way = 'The image could not be sent from here. Open https://tools/case/7 and put it there.', 'https://tools/case/7 photo.jpg'
+    assert json.loads(done.stdout) == [
+        [lost, '', way, ''],                                                 # no connection. The choice is emptied: the same image can be chosen again
+        [lost, '', way, ''],                                                 # the words of a tunnel are not shown as the server's
+        ['This is no image.', '', way, ''],
+        ['The image is larger than 20 MB.', '', '', ''],                     # said before it is sent for nothing
+        ['Telling Claude ...', 'photo.jpg', way, 'The image of case 7 is there.']]
+
+
 def http(method, address, data=None, headers=None):
     try:
         with urllib.request.urlopen(urllib.request.Request(address, data, headers or {}, method=method), timeout=30) as answer:
@@ -420,7 +521,7 @@ def test_served_over_http(monkeypatch):
                 assert http('PUT', page, b'not an image')[:2] == (400, 'This is no image the server can open. PNG and JPEG are safe choices.')
                 with monkeypatch.context() as smaller:
                     smaller.setattr(M, 'MAX_BYTES', 1000)
-                    assert http('PUT', page, png(DARK) + b'\0' * 1000)[:2] == (413, 'The image is larger than 0 MB.')
+                    assert http('PUT', page, png(DARK) + b'\0' * 1000)[:2] == (413, 'The image is larger than 20 MB.')
                 # The button in the conversation sends from another origin. The browser asks first whether it may, then sends.
                 status, _, headers = http('OPTIONS', page, headers={'Origin': 'https://frame.example', 'Access-Control-Request-Method': 'PUT'})
                 assert status == 204 and headers['access-control-allow-origin'] == '*' and headers['access-control-allow-methods'] == 'PUT'

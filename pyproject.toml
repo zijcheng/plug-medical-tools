@@ -26,12 +26,17 @@ dependencies = ["numpy>=1.22", "scipy>=1.8", "pyyaml>=5.4", "pillow>=9"]
 # a torch network as a tool: on an NVIDIA card, the GPU of a Mac, or the CPU
 torch = ["torch>=2.0"]
 # MedGemma 2 itself, in this process. The versions are the ones the package was run with; older ones were not tried.
+# This transformers needs Python 3.11 or newer.
 medgemma = ["torch>=2.6", "transformers>=5.27", "accelerate>=1.0"]
 # the tools as an MCP server, for Claude to call (medgemma-tools serve). Version 2 of mcp, which needs Python 3.10 or newer; this is the one it was run with.
 mcp = ["mcp>=2.3"]
 # a tool as a web app that runs on the phone itself (medgemma-tools offline): the network is written as ONNX and run here as the phone runs it.
 # The versions are the ones it was run with.
 offline = ["torch>=2.6", "onnx>=1.17", "onnxscript>=0.2", "onnxruntime>=1.20"]
+# examples/fundus: its network and its image preparation
+fundus = ["torch>=2.6", "timm>=1.0", "opencv-python-headless>=4.8"]
+# medgemma-tools phone shows its address as a code for the phone's camera
+phone = ["qrcode>=8"]
 test = ["pytest>=7"]
 
 [project.urls]

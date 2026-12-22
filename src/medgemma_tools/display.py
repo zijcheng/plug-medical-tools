@@ -140,11 +140,23 @@ def track(f):
     return '<div class="mgt-track" role="img" aria-label="%s">%s</div>' % (html.escape(said, quote=True), ''.join(parts))
 
 
+def small_copy(image, side=112):
+    """A PIL image for the eye alone, at most `side` pixels a side. One with 16 bits a pixel is shown from its darkest to its
+    brightest point: what a tool reads is the image itself."""
+    if image.mode[0] in 'IF':
+        import numpy as np
+        from PIL import Image
+        x = np.nan_to_num(np.asarray(image, dtype=np.float64))
+        image = Image.fromarray(((x - x.min()) / (np.ptp(x) or 1) * 255).astype(np.uint8))
+    copy = image.convert('RGB')
+    copy.thumbnail((side, side))
+    return copy
+
+
 def thumbnail(image, size=112):
     """a small copy of the case's image, written into the card itself (nothing is uploaded or linked)"""
     from .agent import as_image
-    picture = as_image(image).convert('RGB')
-    picture.thumbnail((size, size))
+    picture = small_copy(as_image(image), size)
     buffer = io.BytesIO()
     picture.save(buffer, 'PNG')
     return '<img class="mgt-thumb" alt="The image of the case" src="data:image/png;base64,%s">' % base64.b64encode(buffer.getvalue()).decode('ascii')

@@ -111,6 +111,14 @@ def test_one_case_per_person_in_calibrate():
     assert out['cases'] == 168 and out['findings']['A']['limits'] == {'probability': [0.242, None]}
 
 
+def test_a_case_that_names_nobody_is_from_somebody_of_its_own():
+    assert C.named(None) is None and C.named([None, None]) is None and C.named(['a', None, 3, None]) == ['a', 'case 1, nobody named', '3', 'case 3, nobody named']
+    # every case twice, one of them without a name: it counts as one more, and the others still count once
+    p, y = two_groups()
+    p, y, people = np.concatenate([p, p]), np.concatenate([y, y]), list(range(168)) + list(range(168))
+    assert C.calibrate(p[None, :, None], y[:, None], ['A'], people=[None] + people[1:])['cases'] == 169
+
+
 def test_cases_with_an_unknown_answer_are_left_out_for_that_finding():
     # 40 more cases at the higher value whose answer for A is not known: A's limits stay; counted as without the finding they would move them
     p, y = two_groups()
@@ -129,6 +137,25 @@ def test_a_bayesian_network_gets_limits_by_interval_and_by_probability():
     assert limits['interval'][0] > 0.242 and limits['interval'][1] < 0.745
 
 
+def test_the_share_that_each_rule_decides_without_a_doctor():
+    # 420 cases, 20 passes each. 200 at p = 0.1 (2 with the finding), 20 at 0.5 (10 with it), 200 at 0.9 (198 with it): the recalibrated values are
+    # the shares 0.01, 0.5 and 0.99, and only the 20 in the middle are left to a doctor by the probability, 400 of 420 are not. Of the first 200, 50
+    # have passes that scatter: 19 at 0.055 and one at 0.955, the same mean 0.1, but the high end 0.055 + 0.525 x 0.9 = 0.5275 lies beyond the middle:
+    # the interval leaves them to a doctor too.
+    p = np.tile(np.repeat([0.1, 0.5, 0.9], [200, 20, 200]), (20, 1))
+    p[:19, 100:150], p[19, 100:150] = 0.055, 0.955
+    y = np.concatenate([np.repeat([1, 0], [2, 198]), np.repeat([1, 0], [10, 10]), np.repeat([1, 0], [198, 2])])
+    one = C.calibrate(p[:, :, None], y[:, None], ['A'])['findings']['A']
+    assert one['limits']['probability'] == [0.499, 0.501] and near([one['decided']['probability'], one['decided']['interval']], [400 / 420, 350 / 420])
+    # a case goes out as a whole. The same cases with a second finding, whose passes scatter among 50 others of the first 200: by the probability it
+    # is decided where the first one is, by the interval 50 + 50 of them are left to a doctor for one finding or the other
+    q = np.tile(np.repeat([0.1, 0.5, 0.9], [200, 20, 200]), (20, 1))
+    q[:19, 50:100], q[19, 50:100] = 0.055, 0.955
+    both = C.calibrate(np.stack([p, q], 2), np.stack([y, y], 1), ['A', 'B'], missed=0.06, false_alarm=0.06)
+    assert near([both['findings'][f]['decided']['interval'] for f in 'AB'], [350 / 420] * 2) and near(both['decided']['interval'], 300 / 420)
+    assert near(both['decided']['probability'], 400 / 420)
+
+
 def test_a_finding_that_cannot_be_calibrated_stays_closed_and_says_why():
     # Three findings, so each has a third of the chance: for A, no error among 90 gives the bound 1 - (0.05 / 6) ^ (1 / 90) = 5.2 %.
     # With 10 % allowed A's limit for ruling out stands at 0.242 as before: the two findings that fail do not close it.
@@ -137,6 +164,7 @@ def test_a_finding_that_cannot_be_calibrated_stays_closed_and_says_why():
     assert out['findings']['never seen']['limits'] == {'probability': [None, None]} and 'only one answer' in out['findings']['never seen']['problem']
     assert out['findings']['upside down']['limits'] == {'probability': [None, None]} and 'turns the order' in out['findings']['upside down']['problem']
     assert out['findings']['A']['limits']['probability'][0] == 0.242 and 'problem' not in out['findings']['A']
+    assert out['findings']['never seen']['decided'] == {'probability': 0.0} == out['decided']
     assert C.calibrate(np.stack([p, p, p], 1)[None], np.stack([y, np.zeros(168), 1 - y], 1), ['A', 'b', 'c'])['findings']['A']['limits']['probability'][0] is None
 
 

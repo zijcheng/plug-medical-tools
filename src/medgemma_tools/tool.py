@@ -14,14 +14,21 @@ verdict of the validated rule (calibration.py): 'absent', 'present' or 'refer'.
 Limits belong to ONE version of a network. After the network is trained further (the next stage of continual learning)
 they say nothing about the new weights and must be made again: give the tool a `version` and limits of another version
 are refused.
+
+A tool that has been shown the images it knows (`learn_known`, known.py) also refers a case that is unlike all of them,
+whatever its numbers are.
 """
 import json
 import re
+import warnings
 
 import numpy as np
 
 from . import calibration as C
 from . import uncertainty as U
+from .known import REFUSED, Known
+
+UNLIKE = 'this_case'            # where a tool's answer says that the case is unlike those it knows
 
 
 class MedicalTool:
@@ -52,6 +59,18 @@ class MedicalTool:
         return dict(name=self.name, description=self.description, findings=list(self.findings))
 
 
+def upright(image):
+    """A PIL image turned the way its camera was held, which a camera notes beside the pixels; anything else as it is. The language
+    model, the pages and the validation cases see it like that, so the network has to. A note that cannot be read turns nothing."""
+    if not hasattr(image, 'getexif'):
+        return image
+    from PIL import ImageOps
+    try:
+        return ImageOps.exif_transpose(image) if image.getexif().get(0x0112, 1) != 1 else image
+    except Exception:                                            # damaged notes; damaged pixels are noticed where they are read
+        return image
+
+
 def as_samples(p, labels):
     """the probabilities of ONE case as [S, labels]. A number or [labels] is one pass; [S, labels] is S passes; for a
     tool with a single label [S] is S passes too."""
@@ -67,6 +86,11 @@ def as_samples(p, labels):
     if not np.isfinite(p).all() or p.min() < 0 or p.max() > 1:
         raise ValueError('probabilities must lie between 0 and 1 (are these logits? pass them through a sigmoid or softmax first)')
     return p
+
+
+def drawn(draws):
+    """the random numbers a network draws, in words"""
+    return 'the random numbers of seed %s on %s' % (draws['seed'], draws.get('device', 'a kind of device that is not named')) if 'seed' in draws else 'new random numbers for every case'
 
 
 class ClassifierTool(MedicalTool):
@@ -101,25 +125,38 @@ class ClassifierTool(MedicalTool):
             raise ValueError('no finding is left to report')
         self.index = [labels.index(f) for f in self.findings]
         self.show_limits, self.trained_on, self.version, self.level = show_limits, trained_on, version, level
-        self.limits, self._by = None, by
+        self.limits, self.known, self._by = None, None, by
         if limits is not None:
             self.use_limits(limits) if isinstance(limits, dict) else self.load_limits(limits)
 
     @classmethod
     def from_torch(cls, model, name, description, labels, samples=1, activation='sigmoid', preprocess=None, mc_dropout=False,
-                   autocast=None, device=None, **options):
+                   autocast=None, device=None, seed=None, **options):
         """A torch network (or a list of them: an ensemble) as a tool. See torch_tools.TorchPredictor for the arguments."""
         from .torch_tools import TorchPredictor
-        return cls(TorchPredictor(model, samples, activation, preprocess, mc_dropout, autocast, device), name, description, labels, **options)
+        return cls(TorchPredictor(model, samples, activation, preprocess, mc_dropout, autocast, device, seed), name, description, labels, **options)
 
     # ------------------------------------------------------------------ the network
-    def samples(self, case):
-        """[S, labels] probabilities of one case: worked out before (case['samples'][tool name]: thousands of cases
-        can be evaluated without running the network again) or by the network now"""
-        given = (case.get('samples') or {}).get(self.name)
+    def look(self, case, check=True):
+        """([S, labels] probabilities of one case, its features): worked out before (case['samples'][tool name] and, for a tool
+        with known images, case['features'][tool name]: thousands of cases can be evaluated without running the network
+        again) or by the network now. The features are asked for only where they are held against known images."""
+        given, check = (case.get('samples') or {}).get(self.name), check and self.known is not None
+        features = (case.get('features') or {}).get(self.name) if check and given is not None else None        # else `features` may be a field some tool reads
         if given is None and self.input not in case:
             raise KeyError("the case has no %r for the tool %s" % (self.input, self.name))
-        return as_samples(given if given is not None else self.predict(case[self.input]), len(self.labels))
+        if given is None and check:
+            given, features = self.predict.look(upright(case[self.input]))
+        elif given is None:
+            given = self.predict(upright(case[self.input]))
+        elif check and features is None:
+            raise KeyError("the case brings its samples but not its features: whether it is like the images %s knows cannot be told. Without "
+                           "that check: tool.known = None" % self.name)
+        return as_samples(given, len(self.labels)), features
+
+    def samples(self, case):
+        """[S, labels]: the probabilities alone, as `calibrate` needs them"""
+        return self.look(case, check=False)[0]
 
     def predict_many(self, cases):
         """[S, n, labels] for a list of cases, ready for `calibrate`"""
@@ -137,13 +174,26 @@ class ClassifierTool(MedicalTool):
     def validated(self):
         return bool(self.limits and self.limits.get('validated'))
 
-    def made_from(self):
-        return dict(tool=self.name, findings=self.findings, version=self.version)
+    @property
+    def draws(self):
+        """{'seed': the number, 'device': 'cuda', 'mps' or 'cpu'} where a torch network draws the same random numbers for every case. From
+        the same seed each kind of device draws others. Limits belong to these draws."""
+        seed, device = (getattr(self.predict, name, None) for name in ('seed', 'device'))
+        return {} if seed is None or not hasattr(device, 'type') else dict(seed=seed, device=device.type)
+
+    def made_from(self, draws=True):
+        """what limits belong to; without the draws, what known images belong to: for their features nothing is drawn"""
+        return dict(tool=self.name, findings=self.findings, version=self.version, **(self.draws if draws else {}))
+
+    def need_version(self, what):
+        if self.version is None:
+            warnings.warn('%s has no version, so %s of other weights would be taken for its own. Name the weights: version="stage 3"' % (self.name, what), stacklevel=3)
 
     def calibrate(self, probabilities, y, people=None, missed=0.05, false_alarm=0.05, delta=0.05):
         """Set recalibration and limits on validation cases (calibration.py says what they promise), and use them.
 
-        probabilities   [S, n, labels] or, for one pass, [n, labels]: every label of the network, as `predict_many` gives them
+        probabilities   [S, n, labels] or, for one pass, [n, labels]: every label of the network, as `predict_many` gives them. For a
+                        tool with a seed: worked out with this seed on this kind of device, or the limits are those of other weights
         y               [n, labels]: 1 / 0, nan where not known; [n] for a network with one label
         people          [n], optional: who each case is from (one case per person is kept)
         missed, false_alarm   the allowed shares: a clinical decision, not a default to keep"""
@@ -170,10 +220,15 @@ class ClassifierTool(MedicalTool):
         return self.limits
 
     def use_limits(self, limits):
-        """take limits made before; refused if they were made for other findings or another version of the network"""
-        if limits.get('made_from') != self.made_from():
+        """take limits made before; refused if they were made for other findings, another version of the network or other draws of its weights"""
+        theirs, ours = limits.get('made_from') or {}, self.made_from()
+        if theirs != ours and {k: v for k, v in theirs.items() if k not in ('seed', 'device')} == self.made_from(draws=False):
+            raise ValueError('%s: these limits were set with %s, and the tool reads with %s: calibrate again with the same seed on the same kind of device. Or leave the seed '
+                             'out, there and here: limits set without one hold on every kind of device.'
+                             % (self.name, drawn(theirs), drawn(ours)))
+        if theirs != ours:
             raise ValueError('%s: these limits were made from another network or other findings (%s), not from %s. Limits belong to one '
-                             'version of a network: calibrate again.' % (self.name, json.dumps(limits.get('made_from')), json.dumps(self.made_from())))
+                             'version of a network: calibrate again.' % (self.name, json.dumps(theirs), json.dumps(ours)))
         some = next(iter(limits['findings'].values()))['limits'] if limits['findings'] else {}
         if self._by and limits['findings'] and self._by not in some:
             raise ValueError('%s: no limits by %s (a deterministic network has no interval)' % (self.name, self._by))
@@ -181,12 +236,36 @@ class ClassifierTool(MedicalTool):
         return limits
 
     def save_limits(self, path):
+        self.need_version('limits')
         with open(path, 'w', encoding='utf-8') as f:
             json.dump(self.limits, f, indent=1)
 
     def load_limits(self, path):
+        self.need_version('limits')
         with open(path, encoding='utf-8') as f:
             return self.use_limits(json.load(f))
+
+    # ------------------------------------------------------------------ the images it knows
+    def learn_known(self, cases, refused=REFUSED):
+        """Show the tool images of the kind it is for (cases, as for `run`; no truth is needed, but 'person' where one person has
+        several). From now on it refers every case that is unlike all of them; about a share `refused` of the usual cases with it."""
+        if not hasattr(self.predict, 'features'):
+            raise ValueError('%s: only a tool on a torch network (from_torch, or a card whose loader returns one) can tell which images it knows' % self.name)
+        features, people = [], []
+        for case in cases:
+            features.append(self.predict.features(upright(case[self.input])))
+            people.append(case.get('person'))
+        self.known = Known.learn(features, C.named(people), refused, self.made_from(draws=False))
+        return self.known
+
+    def load_known(self, path):
+        self.need_version('known images')
+        known = Known.load(path)
+        if known.made_from != self.made_from(draws=False):
+            raise ValueError('%s: the known images in %s were read by another network (%s), not by %s. Other weights read other features: '
+                             'make them again.' % (self.name, path, json.dumps(known.made_from), json.dumps(self.made_from(draws=False))))
+        self.known = known
+        return known
 
     # ------------------------------------------------------------------ the answer
     def read(self, samples):
@@ -208,22 +287,27 @@ class ClassifierTool(MedicalTool):
         return out
 
     def verdicts(self, probabilities):
-        """the rule alone, without a language model: probabilities [S, n, labels] or [n, labels] -> {finding: verdict of every case}"""
+        """the rule of the limits alone, without a language model: probabilities [S, n, labels] or [n, labels] -> {finding: verdict of
+        every case}. Whether a case is like the known images cannot be told from its probabilities: `run` looks at that too."""
         p = np.asarray(probabilities, dtype=np.float64)
         p = p[None] if p.ndim == 2 else p
         return {finding: f['verdict'] for finding, f in self.read(p[:, :, self.index]).items()}
 
     def run(self, case):
-        """(what the model is told, the rule's verdict per finding)"""
-        samples = self.samples(case)[:, self.index]
+        """(what the model is told, the rule's verdict per finding). A case unlike all known images is one for a doctor."""
+        samples, features = (self.samples(case), None) if self.known is None else self.look(case)
+        samples, strange = samples[:, self.index], self.known is not None and self.known.strange(features)
         answer, verdicts = {'findings': []}, {}
+        if strange:
+            answer[UNLIKE] = 'unlike every image this tool knows' + (' (distance to the nearest %.3g, allowed %.3g): its numbers mean nothing here, a doctor reads' % (
+                self.known.distance(features), self.known.limit) if self.show_limits else '')
         for finding, f in self.read(samples[:, None]).items():
             one = {'finding': finding, 'probability': round(float(f['p'][0]), 3), 'entropy_bits': round(float(f['entropy'][0]), 3)}
             if f['low'] is not None:
                 one['interval_%d' % round(100 * self.level)] = [round(float(f['low'][0]), 3), round(float(f['high'][0]), 3)]
                 one['model_uncertainty_bits'] = round(float(f['model_uncertainty'][0]), 4)
-            verdicts[finding] = None if f['verdict'] is None else str(f['verdict'][0])
-            if verdicts[finding] is not None and self.show_limits:
+            verdicts[finding] = 'refer' if strange else None if f['verdict'] is None else str(f['verdict'][0])
+            if f['verdict'] is not None and self.show_limits:
                 t_out, t_in = self.limits['findings'][finding]['limits'][self.by]
                 ends = ('upper end of the interval', 'lower end of the interval') if self.by == 'interval' else ('probability', 'probability')
                 one['validated_limits' if self.validated else 'limits_set_by_hand_not_validated'] = {
@@ -231,7 +315,7 @@ class ClassifierTool(MedicalTool):
                     'present_if': 'never' if t_in is None else '%s >= %.3f' % (ends[1], t_in), 'otherwise': 'a doctor reads'}
                 # the verdict in words as well as the limits: a model left to compare the numbers itself gets it wrong now and then
                 one['verdict_of_the_validated_rule' if self.validated else 'verdict_of_the_rule'] = (
-                    'not certain enough: a doctor reads' if verdicts[finding] == 'refer' else verdicts[finding])
+                    'an image of another kind: a doctor reads' if strange else 'not certain enough: a doctor reads' if verdicts[finding] == 'refer' else verdicts[finding])
             answer['findings'].append(one)
         answer['network'] = 'Bayesian' if len(samples) > 1 else 'deterministic: it reports no uncertainty of its own weights'
         if self.trained_on is not None and case.get('site'):
@@ -239,7 +323,10 @@ class ClassifierTool(MedicalTool):
         return answer, verdicts
 
     def describe(self):
-        return dict(MedicalTool.describe(self), limits=self.limits, by=self.by, show_limits=self.show_limits, version=self.version)
+        known = {} if self.known is None else dict(known=self.known.describe())          # without them the description stays what it was
+        limits = self.limits and dict({k: v for k, v in self.limits.items() if k != 'decided'}, findings={
+            finding: {k: v for k, v in one.items() if k != 'decided'} for finding, one in self.limits['findings'].items()})      # the shares decide nothing
+        return dict(MedicalTool.describe(self), limits=limits, by=self.by, show_limits=self.show_limits, version=self.version, **self.draws, **known)
 
 
 def medical_tool(name, description, labels, **options):

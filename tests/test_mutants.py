@@ -5,6 +5,7 @@ Every wrong version is the package with one piece of text changed, in a copy; th
 copy. A few minutes in all:   pytest -m mutation      (or leave them out:   pytest -m "not mutation")
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 ASCII_SYSTEM = 'test_platform.py::test_text_files_are_utf8_whatever_the_systems_own_encoding'
 
-ONE_CONTEXT = ("""        for _ in range(samples):
+ONE_CONTEXT = ("""        for s in range(samples):
+            if seed is not None:
+                torch.manual_seed(seed + s)
             if autocast is None:
                 z = model(x)
             else:
@@ -23,8 +26,7 @@ ONE_CONTEXT = ("""        for _ in range(samples):
                     z = model(x)
             z = z.float()
             out.append(act(z[:, None] if z.dim() == 1 else z))
-""", """        import contextlib
-        with (autocast() if autocast else contextlib.nullcontext()):
+""", """        with (autocast() if autocast else contextlib.nullcontext()):
             for _ in range(samples):
                 z = model(x).float()
                 out.append(act(z[:, None] if z.dim() == 1 else z))
@@ -42,7 +44,7 @@ MUTANTS = [
     ('calibration.py', 'known = np.isfinite(y[:, j])', 'known = np.ones(len(y), dtype=bool)', 'test_calibration.py', 'cases with an unknown answer counted as without the finding'),
     ('uncertainty.py', '(1 - level) / 2, (1 + level) / 2], axis=0)', '0.0, 1.0], axis=0)', 'test_uncertainty.py', 'interval = the whole range of the samples'),
     ('uncertainty.py', "out['entropy'] - entropy(s).mean(0)", "out['entropy'] - entropy(s.mean(0))", 'test_uncertainty.py', 'model uncertainty always 0'),
-    ('tool.py', "if limits.get('made_from') != self.made_from():", 'if False:', 'test_tool.py', 'limits of other weights are accepted'),
+    ('tool.py', 'if theirs != ours:', 'if False:', 'test_tool.py', 'limits of other weights are accepted'),
     ('tool.py', 'self.index = [labels.index(f) for f in self.findings]', 'self.index = list(range(len(self.findings)))', 'test_tool.py', 'after a meta-label is left out, the wrong outputs are read'),
     ('tool.py', "if self.limits and self.by == 'interval' and self.limits.get('samples') not in (None, len(samples)):", 'if False:', 'test_tool.py', 'an interval of other passes is held against the limits'),
     ('tool.py', 'if not np.isfinite(p).all() or p.min() < 0 or p.max() > 1:', 'if False:', 'test_tool.py', 'logits are taken for probabilities'),
@@ -72,7 +74,7 @@ MUTANTS = [
     ('evaluate.py', "pairs = [(c, other[c['id']]) for c in a]", 'pairs = list(zip(a, b))', 'test_evaluate.py', 'two runs compared by the place in the file, not by the case'),
     ('evaluate.py', "sorted(other) != sorted(c['id'] for c in a)", 'False', 'test_evaluate.py', 'runs on other cases are compared'),
     ('evaluate.py', "rule[finding] if all(v in ('absent', 'present') for v in rule.values()) else 'refer'", "rule[finding] or 'refer'", 'test_evaluate.py', 'a case counted as reported though another finding is referred'),
-    ('cards.py', 'dict(checkpoint=checksum(checkpoint), samples=samples)', "dict(checkpoint='x', samples=samples)", 'test_cards.py', 'limits outlive the weights they were made for'),
+    ('cards.py', 'dict(checkpoint=checksum(checkpoint), samples=samples', "dict(checkpoint='x', samples=samples", 'test_cards.py', 'limits outlive the weights they were made for'),
     # every machine: device, number format, mixed precision
     ('devices.py', "    if mps_available():\n        return torch.device('mps')\n", '', 'test_devices.py', "a Mac's GPU is never used"),
     ('devices.py', "    if str(wanted) != 'auto':\n        return torch.device(wanted)\n", '', 'test_devices.py', 'the device asked for is ignored'),
@@ -105,7 +107,7 @@ MUTANTS = [
     ('mcp_server.py', "show = self.show_image and not case['shown']", "show = not case['shown']", 'test_mcp_server.py', 'the image is sent to Claude without being asked to'),
     ('mcp_server.py', "case['image'] = None                                             # the picture", "pass                                             # the picture",
      'test_mcp_server.py', 'the image is kept after the decision'),
-    ('pages.py', 'return ImageOps.exif_transpose(image)', 'return image', 'test_mcp_server.py', 'a photograph is read lying on its side'),
+    ('pages.py', 'return upright(image)', 'return image', 'test_mcp_server.py', 'a photograph is shown lying on its side'),
     ('mcp_server.py', "if now - c['began'] > self.keep]", 'if False]', 'test_mcp_server.py', 'cases are never forgotten'),
     ('mcp_server.py', "case = self.cases.get(str(arguments.get('case_id')))", 'case = next(iter(self.cases.values()), None)', 'test_mcp_server.py', 'a call is answered with whatever case there is'),
     ('mcp_server.py', "streamable_http_path='/%s/mcp' % check_key(key)", "streamable_http_path='/mcp'", 'test_mcp_server.py', 'the connector answers without its key'),
@@ -113,14 +115,17 @@ MUTANTS = [
     ('mcp_server.py', "image=case['thumb'] if self.show_image else None", "image=case['thumb']", 'test_mcp_server.py', 'a copy of the image goes through Claude on the card, unasked'),
     ('mcp_view.py', ".replace('<', '\\\\u003c')", '', 'test_mcp_server.py', 'a name ends the script of the page in the conversation'),
     ('mcp_server.py', "anywhere = dict(HEADERS, **{'Access-Control-Allow-Origin': '*'})", 'anywhere = dict(HEADERS)', 'test_mcp_server.py', 'the button in the conversation may not send its image'),
+    ('mcp_server.py', 'threading.Thread(target=desk.tidy, args=(stop,), daemon=True).start()', 'pass', 'test_mcp_server.py',
+     'an image stays with the connector until somebody calls again'),
     # the page for a phone
     ('phone.py', "case['result'], case['error'], case['image'] = result, error, None", "case['result'], case['error'], case['image'] = result, error, image",
      'test_phone.py', 'the image is kept after it has been read'),
     ('phone.py', "if k not in ('messages', 'raw')}", 'if k not in ()}', 'test_phone.py', 'the conversation, which holds the image, is kept'),
+    ('phone.py', '    httpd.service_actions = cases.tidy ', '    cases.tidy ', 'test_phone.py', 'a case stays until somebody opens the page again, whatever the page promises'),
     ('phone.py', "            except Exception as failed:", "            except ZeroDivisionError as failed:", 'test_phone.py', 'a case the agent fails on stops the reading of all that follow'),
     ('phone.py', "            if self.where() != home + '/':\n                return self.answer(404, 'Not found.')\n", '', 'test_phone.py', 'an image is taken in without the key'),
     ('phone.py', "elif path.startswith(home + '/case/'):", "elif '/case/' in path:", 'test_phone.py', 'a result is shown without the key'),
-    ('phone.py', 'check_key(key, 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
+    ('phone.py', 'check_key(key, 16 if through else 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
     ('phone.py', "'The image could not be read', case['error'], label", "'The image could not be read', '', label", 'test_phone.py', 'a failed case does not say why'),
     # what the model wrote, under the result card
     ('phone.py', "+ conversation_card(case['said']) + another), True", "+ another), True", 'test_phone.py', 'the page does not show what the model wrote'),
@@ -144,9 +149,36 @@ MUTANTS = [
     ('offline.py', 'if own.shape != x.shape or np.abs(own - x).max() > 1e-3:', 'if False:', 'test_offline.py', 'the phone prepares images otherwise than the tool was validated on'),
     ('offline.py', "action = 'refer' if 'refer' in verdicts.values() else 'report'", "action = 'report'", 'test_offline.py', 'the rule alone reports a case outside its limits'),
     ('offline.py', '    if not tool.validated:\n        raise', '    if False:\n        raise', 'test_offline.py', 'limits set by hand decide alone'),
-    ('offline.py', 'image = ImageOps.exif_transpose(as_image(image))', 'image = as_image(image)', 'test_offline.py', "validated on photographs lying on their side, which the phone turns upright"),
+    ('agent.py', 'return upright(image)', 'return image', 'test_offline.py', "validated on photographs lying on their side, which the phone turns upright"),
     ('offline.py', "if hashlib.sha512(data).hexdigest() != RUNTIME['sha512']:", 'if False:', 'test_offline.py', 'any archive is taken for the runtime'),
-    ('offline.py', "twin.predict, twin.limits = runner, None", "twin, twin.predict = tool, runner", 'test_offline.py', "the export replaces the tool's own limits and network"),
+    ('offline.py', "twin.predict, twin.limits, twin.known = runner, None, None", "twin, twin.predict = tool, runner", 'test_offline.py', "the export replaces the tool's own limits and network"),
+    ('phone.py', 'check_key(key, 16 if through else 8)', 'check_key(key, 8)', 'test_phone.py', 'a page on the internet has a short lock'),
+    ('phone.py', "'127.0.0.1' if online or public_url else '0.0.0.0'", "'0.0.0.0'", 'test_phone.py', 'a page on the internet is open to the network beside it too, without https'),
+    ('phone.py', 'elsewhere = agent.see_image and host is not None and host not in THIS_MACHINE', 'elsewhere = False', 'test_phone.py',
+     'the page keeps quiet about a language model on another machine that is shown the image'),
+    ('phone.py', '(FAR % (through, round(keep / 60)) if through else NEAR)', 'NEAR', 'test_phone.py', 'the page says that an image stays near by when it goes over the internet'),
+    ('phone.py', "if public_url and not public_url.startswith('https://'):", 'if False:', 'test_phone.py', 'a page on the internet without https'),
+    ('phone.py', 'signal.signal(signal.SIGTERM, interrupted) if in_charge else None', 'signal.getsignal(signal.SIGTERM) if in_charge else None', 'test_tunnel.py',
+     'a page stopped from outside leaves its tunnel open'),
+    ('phone.py', '        httpd.shutdown()', '        pass', 'test_phone.py', 'the page runs on after its tunnel has closed, and nobody is told'),
+    ('phone.py', "                    case['said'] = said                                          # its page shows it", "                    said                                                         # its page shows it",
+     'test_phone.py', 'the page keeps quiet while the model is at work'),
+    ('agent.py', """                if on_turn:
+                    on_turn(messages, raw)
+                if done:""", """                if done:""", 'test_agent.py', 'what a tool answered is not told to whoever shows the case'),
+    ('agent.py', "done, tried = decision is not None or tried or not self.second_try, True", "done = decision is not None or not self.second_try", 'test_agent.py',
+     'the model is handed back its decision for as long as it likes'),
+    ('agent.py', "+ ([AGAIN] if self.second_try else [])", "", 'test_agent.py', 'results with and without a second try are mixed into one file'),
+    ('llm.py', "m['reasoning_content'] = m['reasoning'] ", "pass ", 'test_llm.py', 'llama.cpp is not given back what the model reasoned before a call'),
+    ('llm.py', "error.read(500).decode('utf-8', 'replace')", "''", 'test_llm.py', 'the server of the language model refuses and nobody learns why'),
+    ('cli.py', "            server.there()  ", "            pass  ", 'test_llm.py', 'a language model that is not there is noticed at the first case only'),
+    ('tunnel.py', 'self.news.wait_for(lambda: self.ended or (self.address and self.connected), self.wait)', 'self.news.wait_for(lambda: self.ended or self.address, self.wait)', 'test_tunnel.py',
+     'an address is given that cannot be reached yet'),
+    ('tunnel.py', "r'https://[a-z0-9]+(?:-[a-z0-9]+)+", "r'https://[a-z0-9-]+", 'test_tunnel.py', "Cloudflare's own service is taken for the address of the page"),
+    ('tunnel.py', """            self.close()
+            raise
+""", """            raise
+""", 'test_tunnel.py', 'a tunnel that did not come about is left behind'),
     ('offline.py', "png=base64.b64encode(buffer.getvalue()).decode('ascii')", "png=base64.b64encode(buffer.getvalue()).decode('ascii'), id='v0.png'", 'test_offline.py',
      'more than the made-up images goes into the examples of the app'),
     ('offline.py', "whole['parts'].append('%s.part%03d' % (path.name, len(whole['parts'])))", "whole['parts'].insert(0, '%s.part%03d' % (path.name, len(whole['parts'])))", 'test_offline.py',
@@ -166,12 +198,109 @@ MUTANTS = [
     ('web/core.js', "if (Math.abs(sum - one.sum) > 1e-4 * x.length) return", 'if (false) return', 'test_offline.py', 'a phone that changes pixels between the ones looked at reads on'),
     ('web/core.js', "if (!same(result, expected, 1e-9)) return", 'if (false) return', 'test_offline.py', "a phone with another rule than the export's reads on"),
     ('web/core.js', "if (Math.abs(x[one.at[i]] - one.values[i]) > 1e-4) return", 'if (false) return', 'test_offline.py', 'a phone that prepares images differently reads on'),
+    # the same draws for every case, and the images a tool knows
+    ('offline.py', "twin.predict, twin.limits, twin.known = runner, None, None", "twin.predict, twin.limits = runner, None", 'test_offline.py', 'the export stops at a tool with known images'),
+    ('torch_tools.py', 'torch.manual_seed(seed + s)', 'torch.manual_seed(seed)', 'test_torch.py', 'with a seed every pass draws the same weights'),
+    ('torch_tools.py', 'if seed is None else random_numbers_put_back():', 'if True else random_numbers_put_back():', 'test_torch.py', "a seed changes the program's other random numbers"),
+    ('torch_tools.py', 'None if self.seed is None else self.seed + i * self.samples)', 'self.seed)', 'test_torch.py', 'the members of an ensemble draw the same random numbers'),
+    ('torch_tools.py', 'None if self.seed is None else self.seed + i * self.samples)', 'None)', 'test_torch.py', 'the seed is not used: a case read twice gets two answers'),
+    ('torch_tools.py', '                for hook in hooks:\n                    hook.remove()\n        if not seen', '                pass\n        if not seen', 'test_torch.py', 'every look leaves a hook on the network'),
+    ('torch_tools.py', 'seen[:] = inputs[:1] ', 'seen[:] = seen or inputs[:1] ', 'test_torch.py', 'the features are what the first layer reads'),
+    ('torch_tools.py', 'hooks = [m.register_forward_pre_hook(note) for m in layers]', 'hooks = [layers[-1].register_forward_pre_hook(note)]', 'test_torch.py',
+     'the features are those of the layer the network defines last, whichever runs last'),
+    ('torch_tools.py', '                GaussianWeights.drawing = False\n', '', 'test_torch.py', 'the features are those of weights drawn at random'),
+    ('torch_tools.py', 'with AT_WORK, reading(network):', 'with AT_WORK:', 'test_torch.py', 'features are dropped at random before the case is compared'),
+    ('torch_tools.py', 'size = size if self.seed is None or self.alike(x[::max(1, len(x) // 8)][:8]) else 1', 'pass', 'test_torch.py', 'limits are set on other draws than the cases meet'),
+    ('torch_tools.py', 'x[::max(1, len(x) // 8)][:8]', 'x[:8]', 'test_torch.py', 'the clear cases at the head of a table speak for all of them'),
+    ('torch_tools.py', '        if self.mc_dropout:\n            return False\n', '', 'test_torch.py', 'dropout is tried on a few cases, and on clear ones it looks as if nothing were drawn'),
+    ('tool.py', '    except Exception:                                            # damaged notes', '    except KeyError:  # damaged notes', 'test_agent.py',
+     'a photograph with a damaged note of its camera ends the run'),
+    ('torch_tools.py', '.std(1).mean()', '.std((0, 1)).mean()', 'test_torch.py', 'members that disagree hide that each case meets other draws'),
+    ('tool.py', 'self.predict.look(upright(case[self.input]))', 'self.predict.look(case[self.input])', 'test_known.py', 'a photograph is read lying on its side where known images are asked for'),
+    ('tool.py', 'self.predict(upright(case[self.input]))', 'self.predict(case[self.input])', 'test_agent.py', 'limits are set on photographs lying on their side, which the agent turns upright'),
+    ('tool.py', 'self.predict.features(upright(case[self.input]))', 'self.predict.features(case[self.input])', 'test_known.py', 'the known photographs lie on their side'),
+    ('agent.py', "else upright(case['image'])", "else case['image']", 'test_agent.py', 'a tool of another make gets a photograph lying on its side'),
+    ('tool.py', "if seed is None or not hasattr(device, 'type') else", 'if seed is None else', 'test_tool.py', "a predictor of one's own with a seed cannot get limits"),
+    ('cli.py', '        if theirs != tool.draws:', '        if False:', 'test_cli.py', 'limits set on other draws are given out as those of the card'),
+    ('cli.py', '    if path == Path(results) or first and not first.startswith(', '    if False and not first.startswith(', 'test_cli.py', 'the scores are written over the table of the cases'),
+    ('cli.py', '    scores_of(a.out) ', '    pass ', 'test_cli.py', 'after hours of reading: the scores have no place'),
+    ('torch_tools.py', 'AT_WORK = threading.RLock()', 'AT_WORK = contextlib.nullcontext()', 'test_torch.py', 'two cases at once: drawn weights stay as the trained ones'),
+    ('torch_tools.py', 'with AT_WORK, torch.no_grad(), ', 'with torch.no_grad(), ', 'test_torch.py', 'two calls of mc_passes at once: drawn weights stay as the trained ones'),
+    ('torch_tools.py', "eight_bits(image).convert('RGB')", "image.convert('RGB')", 'test_torch.py', 'an image of 16 bits is read as a white one'),
+    ('torch_tools.py', "mc_passes(network, x, 1, self.autocast, 'none', seed=0)", "mc_passes(network, x, 1, self.autocast, 'none')", 'test_torch.py',
+     'the features of a network that draws in its own way change from one reading to the next'),
+    ('cards.py', "card.get('device'), card.get('seed'))", "card.get('device'))", 'test_cards.py', "the card's seed is not used"),
+    ('tool.py', 'version=self.version, **(self.draws if draws else {}))', 'version=self.version)', 'test_tool.py',
+     'limits of other draws are accepted'),
+    ('cards.py', "if card.get('refused', known.refused) != known.refused:", 'if False:', 'test_cards.py', 'another share on the card changes nothing, and nobody is told'),
+    ('cards.py', "    elif load_limits and card.get('known'):", '    elif False:', 'test_cards.py', 'the check for strange images is off, and nobody is told'),
+    ('cards.py', 'if load_limits and Path(known_path(card)).exists():', 'if False:', 'test_cards.py', 'the known images next to the card are not used'),
+    ('known.py', 'alike[who[at][:, None] == who[None]] = -1', 'pass', 'test_known.py', 'every known image vouches for itself: the limit is 0'),
+    ('known.py', 'alike[who[at][:, None] == who[None]] = -1', 'alike[np.arange(len(at)), at] = -1', 'test_known.py', 'two images of one person vouch for each other'),
+    ('known.py', 'far.append(1 - alike.max(1))', 'far.append(1 - alike.mean(1))', 'test_known.py', 'the limit is set on another distance than cases are measured by'),
+    ('known.py', 'np.ceil((n + 1) * (1 - refused) - 1e-9)', 'np.ceil(n * (1 - refused) - 1e-9)', 'test_known.py', 'the new image is not counted: more of the usual ones are refused than was said'),
+    ('known.py', 'return not self.distance(features) <= self.limit', 'return self.distance(features) > self.limit', 'test_known.py', 'an image whose features are no numbers is a known one'),
+    ('known.py', 'return v / np.linalg.norm(v, axis=1, keepdims=True)', 'return v', 'test_known.py', 'the length of the features counts'),
+    ('tool.py', "verdicts[finding] = 'refer' if strange else None", 'verdicts[finding] = None', 'test_known.py', 'a case unlike all known images goes out by its probability'),
+    ('tool.py', 'if known.made_from != self.made_from(draws=False):', 'if False:', 'test_known.py', 'known images read by other weights are accepted'),
+    ('tool.py', 'return self.look(case, check=False)[0]', 'return self.look(case)[0]', 'test_known.py', 'new limits need features that nobody looks at'),
+    ('tool.py', 'elif check and features is None:', 'elif False:', 'test_known.py', 'samples without features pass unchecked, or fail without a word of why'),
+    ('tool.py', "people.append(case.get('person'))", 'people.append(None)', 'test_known.py', 'who an image is from is not asked'),
+    ('tool.py', '{} if self.known is None else dict(known=self.known.describe())', '{}', 'test_known.py', 'results with and without the check are mixed into one file'),
+    ('agent.py', '    if strange:  ', '    if False:  ', 'test_agent.py', 'the guard does not say that the case is a strange one'),
+    ('agent.py', 'any(UNLIKE in a for a in answers.values())', 'False', 'test_known.py', "the guard is not told of the tool's doubt"),
+    ('calibration.py', "decide(*ends(case, by), limits[by]) != 'refer'", "decide(*ends(case, 'probability'), limits[by]) != 'refer'", 'test_calibration.py', 'the share of the interval is that of the probability'),
+    ('calibration.py', 'every = {by: every[by] & decided[by] for by in modes}', 'every = decided', 'test_calibration.py', 'a case counts as decided when its last finding is'),
+    ('cli.py', "and not path.name.startswith('.')", '', 'test_cli.py', 'hidden files are read as images'),
+    ('cli.py', "tool.card.get('refused', REFUSED) if a.refused is None else a.refused", 'REFUSED', 'test_cli.py', 'the share on the card and on the command line is not used'),
+    ('cli.py', "100 * one['decided'][by], ", "one['decided'][by], ", 'test_cli.py', 'a share is printed as if it were per cent'),
+    ('cli.py', "tool = tool_from_card(a.card, load_limits=False)             # known images", "tool = tool_from_card(a.card)             # known images", 'test_cli.py',
+     'known images of older weights cannot be made again'),
+    ('known.py', 'one = one_per_person(who)', 'one = np.arange(len(who))', 'test_known.py', 'the series of one unusual person sets the limit for everybody'),
+    ('tool.py', "(self.samples(case), None) if self.known is None else self.look(case)", "self.look(case, check=self.known is not None)", 'test_tool.py', "a tool's own way to its samples is passed by"),
+    ('tool.py', "if k != 'decided'} for finding, one in", "} for finding, one in", 'test_tool.py', 'a share that decides nothing gives a run another name'),
+    ('tool.py', "        self.need_version('limits')\n        with open(path, encoding", "        with open(path, encoding", 'test_tool.py', 'limits of other weights are taken, and nobody is told'),
+    ('agent.py', "if c['name'] not in answers: ", "if True: ", 'test_agent.py', 'a model that asks again gets a referral out of the way'),
+    ('llm.py', '        if UNLIKE in answer:', '        if False:', 'test_llm.py', 'the stand-in gives a wrong reason for a strange case'),
+    # what is sent, and by which way
+    ('llm.py', "here = urlsplit(getattr(request, 'full_url', request)).hostname in THIS_MACHINE", 'here = False', 'test_llm.py', 'the image for a model on this machine goes to the proxy of the network'),
+    ('agent.py', "eight_bits(as_image(case['image'])).convert('RGB')", "as_image(case['image']).convert('RGB')", 'test_agent.py', 'the model is shown a white image in the place of one of 16 bits'),
+    ('agent.py', 'turned = upright(opened)', 'turned = opened', 'test_agent.py', 'a file is read lying on its side, and the page reads it upright'),
+    ('display.py', "    if image.mode[0] in 'IF':", '    if False:', 'test_display.py', 'the small copy of an image of 16 bits is all white'),
+    ('pages.py', ', formats=FORMATS)', ')', 'test_phone.py', 'another program is started on what a stranger sent'),
+    ('pages.py', "  file.value = ''; ", '  ', 'test_phone.py', 'an image that could not be sent cannot be chosen again'),
+    ('pages.py', "throw answer.status < 500 && ", 'throw ', 'test_phone.py', "the words of a tunnel are shown as the page's own"),
+    ('phone.py', '            eight_bits(image)', '            pass', 'test_phone.py', 'an image the model cannot be shown is refused only after the wait'),
+    ('phone.py', "for one in [host] + ['127.0.0.1'] * (host == '0.0.0.0' and bool(online or public_url)):", 'for one in [host]:', 'test_phone.py',
+     'the internet is led to another program of this machine'),
+    ('cli.py', '            check(a.host, a.port, a.key, a.online, a.public_url)', '            pass', 'test_phone.py', 'a wrong address is noticed when the model is loaded'),
+    ('phone.py', 'def log_message(self, *args):', 'def log_nothing(self, *args):', 'test_phone.py', 'every address is written to the terminal, with its key and its case'),
+    ('phone.py', '        with self.opening:', '        with threading.Lock():', 'test_phone.py', 'photographs that arrive together are unfolded together, and fill the memory'),
+    ('phone.py', 'max_cases=100, clock=time.time', 'max_cases=100, clock=time.monotonic', 'test_phone.py', 'a case outlives its hour by the night in which the machine slept'),
+    ('mcp_server.py', 'max_cases=100, clock=time.time', 'max_cases=100, clock=time.monotonic', 'test_mcp_server.py', "a case of Claude's outlives its hour by the night in which the machine slept"),
+    ('phone.py', "if public_url and re.search('[/?#].', public_url[len('https://'):]):", 'if False:', 'test_phone.py', 'an address with a path is taken, and no result is found behind it'),
+    ('pages.py', '.status < 500) return location.reload();', '.status) return location.reload();', 'test_phone.py', 'a page that waits ends on the error page of a tunnel that was away for a moment'),
+    ('pages.py', "This page keeps asking.';\n  again();", "This page keeps asking.';", 'test_phone.py', 'a page that waits says that it keeps asking, and does not'),
+    ('torch_tools.py', 'with AT_WORK, reading(m, self.mc_dropout):', 'with AT_WORK:', 'test_torch.py', 'a second tool on the same network takes the intervals of the first away'),
+    ('torch_tools.py', '            m.training = training', '            pass', 'test_torch.py', 'a reading in the middle of a training switches its dropout off'),
+    ('torch_tools.py', "getattr(self.models[0], '_orig_mod', self.models[0])", 'self.models[0]', 'test_torch.py', 'a compiled network cannot tell which images it knows'),
+    ('tool.py', "(case.get('features') or {}).get(self.name) if check and given is not None else None", "(case.get('features') or {}).get(self.name)", 'test_tool.py',
+     'a field that is called features breaks a tool'),
+    ('tool.py', 'dict(seed=seed, device=device.type)', 'dict(seed=seed)', 'test_tool.py', 'limits of a seed are taken where the same seed draws other weights'),
+    ('tool.py', 'refused, self.made_from(draws=False))', 'refused, self.made_from())', 'test_known.py', 'known images are refused where the seed draws other weights, which they do not depend on'),
+    ('calibration.py', '    people = named(people)\n', '', 'test_calibration.py', 'a case without a name stops the calibration'),
+    ('cli.py', 'np.array(y), named(people)', 'np.array(y), None if None in people else people', 'test_cli.py', 'one empty cell makes the calibration forget who the others are'),
+    ('offline.py', '        if predict.mc_dropout:\n', '        if False:\n', 'test_offline.py', 'the phone draws nothing because a second tool uses the network'),
+    ('cli.py', 'require_validated=a.require_validated, second_try=a.second_try)', 'require_validated=False, second_try=a.second_try)', 'test_phone.py', '--require-validated does nothing'),
+    ('cli.py', 'a.key, a.online, a.public_url)\n    except NoTunnel', 'a.key, a.online)\n    except NoTunnel', 'test_phone.py', '--public-url does nothing'),
+    ('../../examples/fundus/fundus.py', "    square.save(buffer, 'JPEG', quality=95)", "    square.save(buffer, 'PNG')", 'test_fundus.py', 'photographs are read that were not stored as those of the validation'),
+    ('../../examples/fundus/fundus.py', '.resize((256, 256), Image.LANCZOS)', '.resize((256, 256), Image.BILINEAR)', 'test_fundus.py', 'photographs are made smaller by another filter than those of the validation'),
 ]
 
 
 def copy_with(tmp_path, file=None, old=None, new=None):
     for folder in ('src', 'tests', 'examples', 'notebooks'):         # the package, its tests, and what the tests read
-        shutil.copytree(os.path.join(ROOT, folder), tmp_path / folder, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'cases', '.ipynb_checkpoints'))
+        shutil.copytree(os.path.join(ROOT, folder), tmp_path / folder, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'cases', '.ipynb_checkpoints', '*.npz'))
     for name in ('README.md', 'pyproject.toml'):
         shutil.copy(os.path.join(ROOT, name), tmp_path / name)
     if file:
@@ -181,39 +310,34 @@ def copy_with(tmp_path, file=None, old=None, new=None):
         path.write_text(text.replace(old, new), encoding='utf-8')
 
 
-def suite_passes(tmp_path, test_file):
+def suite_says(tmp_path, test_file):
+    """('failed', 'passed' or 'lacking', what pytest wrote). lacking: nothing failed, but a test was skipped (for want of a package or a
+    program, or on this system), and it may be the one that notices"""
     env = dict(os.environ, PYTHONPATH=str(tmp_path / 'src'), PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1')
     where = subprocess.run([sys.executable, '-c', 'import medgemma_tools; print(medgemma_tools.__file__)'], capture_output=True, text=True, encoding='utf-8', env=env)
     assert where.stdout.strip().startswith(str(tmp_path)), 'the copy is not the package that is imported: %s' % where.stdout
-    done = subprocess.run([sys.executable, '-m', 'pytest', str(tmp_path / 'tests' / test_file), '-x', '-q', '-p', 'no:cacheprovider'],
+    done = subprocess.run([sys.executable, '-m', 'pytest', str(tmp_path / 'tests' / test_file), '-x', '-q', '-rs', '-p', 'no:cacheprovider'],
                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900, env=env, cwd=str(tmp_path))
-    return done.returncode == 0, done.stdout[-2000:]
-
-
-def needs_torch(test_file):
-    if test_file.split('::')[0] in ('test_torch.py', 'test_devices.py', 'test_offline.py'):
-        pytest.importorskip('torch')
-    if test_file == 'test_offline.py':                           # skipped tests catch nothing: the wrong versions would all seem to survive
-        pytest.importorskip('onnxruntime')
-        pytest.importorskip('onnxscript')
-        if shutil.which('node') is None:
-            pytest.skip('node is not installed: the arithmetic of the phone is not run')
+    lacking = re.search('^SKIPPED', done.stdout, re.M)
+    if done.returncode == 0 or done.returncode == 5 and lacking:         # 5: every test of the file was skipped
+        return 'lacking' if lacking else 'passed', done.stdout[-2000:]
+    return 'failed', done.stdout[-2000:]
 
 
 @pytest.mark.mutation
 @pytest.mark.parametrize('test_file', sorted({m[3] for m in MUTANTS}))
 def test_the_unchanged_copy_passes(tmp_path, test_file):
     # otherwise "the wrong version fails" could be the fault of the copying
-    needs_torch(test_file)
     copy_with(tmp_path)
-    passed, output = suite_passes(tmp_path, test_file)
-    assert passed, output
+    said, output = suite_says(tmp_path, test_file)
+    assert said != 'failed', output
 
 
 @pytest.mark.mutation
 @pytest.mark.parametrize('file, old, new, test_file, what', MUTANTS, ids=[m[4] for m in MUTANTS])
 def test_a_wrong_version_is_caught(tmp_path, file, old, new, test_file, what):
-    needs_torch(test_file)
     copy_with(tmp_path, file, old, new)
-    passed, output = suite_passes(tmp_path, test_file)
-    assert not passed, 'SURVIVED: %s. The tests pass on a version that %s.' % (what, what)
+    said, output = suite_says(tmp_path, test_file)
+    if said == 'lacking':
+        pytest.skip('not all tests could run here, and those that did pass:\n' + output)
+    assert said == 'failed', 'SURVIVED: %s. The tests pass on a version that %s.' % (what, what)

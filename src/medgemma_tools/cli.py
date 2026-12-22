@@ -2,6 +2,7 @@
 
     medgemma-tools run --tool card.yaml --image scan.png               one case through the agent
     medgemma-tools calibrate card.yaml --cases validation.csv          set a tool's limits on validation cases
+    medgemma-tools known card.yaml --images folder                     show a tool the images it knows: it then refers whatever is unlike them (known.py)
     medgemma-tools evaluate --tool card.yaml --cases test.csv --out results.jsonl      a set of cases through the agent, scored
     medgemma-tools score results.jsonl                                 the scores of a finished run again
     medgemma-tools compare a.jsonl b.jsonl                             two runs on the same cases: where the decisions differ
@@ -19,10 +20,12 @@ A file of cases (.csv), one line per case:
     <label>             one column per label of the tool: 1, 0, or empty where not known
     input:<field>       optional: path of a .npy array for tools that read another field of the case than the image (an ECG)
 For `calibrate`, --data validation.npz takes probabilities worked out before instead: p [passes, n, labels] or [n, labels],
-y [n, labels], optionally person [n].
+y [n, labels], optionally person [n]; for a card with a seed also seed and device ('cuda', 'mps' or 'cpu'), with which they
+were worked out.
 """
 import argparse
 import csv
+import errno
 import json
 import sys
 from pathlib import Path
@@ -31,8 +34,14 @@ import numpy as np
 
 from . import evaluate as E
 from .agent import Agent, as_image
-from .cards import limits_path, tool_from_card
+from .calibration import named
+from .cards import known_path, limits_path, tool_from_card
 from .display import result_text
+from .known import REFUSED, ROUNDING
+from .tool import drawn
+
+IMAGES = ('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.webp')
+EVERY = 100                     # cases between two lines that say how far it is: a large network takes a second for each of thousands
 
 
 def read_cases(path, tools=()):
@@ -56,20 +65,40 @@ def read_cases(path, tools=()):
             yield case
 
 
+def images_in(folder):
+    """every image of a folder and the folders in it as a case, one at a time; the hidden files of a system (._scan.png) are none"""
+    for path in sorted(Path(folder).rglob('*')):
+        if path.suffix.lower() in IMAGES and not path.name.startswith('.'):
+            yield {'id': str(path), 'image': as_image(path)}
+
+
+def counted(cases):
+    """the cases as they are, with a line on the way after every hundred"""
+    for n, case in enumerate(cases, 1):
+        yield case
+        if n % EVERY == 0:
+            print('%d cases read' % n, file=sys.stderr, flush=True)
+
+
 def make_llm(a):
     from . import llm as L
     if a.llm == 'mock':
         return L.MockLLM()
     if a.llm == 'server':
         if not a.url:
-            raise SystemExit('--llm server needs --url, e.g. http://localhost:8000/v1')
-        return L.OpenAIServer(a.url, a.model)
+            raise SystemExit('--llm server needs --url, e.g. http://localhost:8080/v1')
+        server = L.OpenAIServer(a.url, a.model)
+        try:
+            server.there()                                       # said now, not on the page of the first case
+        except OSError as problem:
+            raise SystemExit('No language model answers at %s (%s). Start its server first.' % (a.url, problem))
+        return server
     return L.MedGemma(a.model, image_tokens=a.image_tokens, sample=a.sample, device=a.device, local_files_only=a.offline)
 
 
 def make_agent(a):
     tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
-    return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated)
+    return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated, second_try=a.second_try)
 
 
 def run(a):
@@ -89,15 +118,20 @@ def calibrate(a):
     if a.data:
         with np.load(a.data) as z:                               # closed again at once: an open file cannot be replaced on Windows
             p, y, people = z['p'], z['y'], z['person'] if 'person' in z.files else None
+            theirs = {name: z[name].item() for name in ('seed', 'device') if name in z.files} if 'seed' in z.files else {}
+        if theirs != tool.draws:
+            raise SystemExit('%s: its probabilities were worked out with %s, and the tool reads with %s: limits set on them are not those of this tool. Work them out with the '
+                             'seed of the card on the kind of device that will read the cases, and name both in the file (seed=0, device="cuda"). Or leave the seed out, there and '
+                             'here.' % (a.data, drawn(theirs) if theirs else 'random numbers it does not name', drawn(tool.draws)))
     else:
         p, y, people = [], [], []
-        for case in read_cases(a.cases, [tool]):                 # one case at a time: the images are not all held at once
+        for case in counted(read_cases(a.cases, [tool])):        # one case at a time: the images are not all held at once
             if 'y' not in case:
                 raise SystemExit('%s has no columns for the labels: %s' % (a.cases, ', '.join(tool.labels)))
             p.append(tool.samples(case))
             y.append([np.nan if case['y'][label] is None else case['y'][label] for label in tool.labels])
             people.append(case.get('person'))
-        p, y, people = np.stack(p, 1), np.array(y), None if None in people else people
+        p, y, people = np.stack(p, 1), np.array(y), named(people)
     missed = card.get('missed', 0.05) if a.missed is None else a.missed
     false_alarm = card.get('false_alarm', 0.05) if a.false_alarm is None else a.false_alarm
     limits = tool.calibrate(p, y, people, missed, false_alarm, a.delta)
@@ -107,15 +141,53 @@ def calibrate(a):
         tool.name, limits['cases'], '' if people is None else ' (one per person)', limits['samples'], '' if limits['samples'] == 1 else 'es', missed, false_alarm))
     for finding, one in limits['findings'].items():
         for by, (t_out, t_in) in one['limits'].items():
-            print('  %-32s %4d with, %5d without   by %-11s absent up to %s, present from %s%s' % (
+            print('  %-32s %4d with, %5d without   by %-11s absent up to %s, present from %s: %.1f %% without a doctor%s' % (
                 finding[:32], one['ill'], one['healthy'], by, 'never' if t_out is None else '%.3f' % t_out, 'never' if t_in is None else '%.3f' % t_in,
-                '   (%s)' % one['problem'] if 'problem' in one else ''))
+                100 * one['decided'][by], '   (%s)' % one['problem'] if 'problem' in one else ''))
+    if len(limits['findings']) > 1:                              # a case goes out as a whole
+        print('  %-32s %s' % ('all of them in one case', ', '.join('by %s %.1f %% without a doctor' % (by, 100 * share) for by, share in limits['decided'].items())))
     print('written to %s' % out)
 
 
+def known(a):
+    tool = tool_from_card(a.card, load_limits=False)             # known images of an earlier version of the network would be refused, and are about to be replaced
+    refused = tool.card.get('refused', REFUSED) if a.refused is None else a.refused
+    try:
+        made = tool.learn_known(counted(images_in(a.images) if a.images else read_cases(a.cases)), refused)
+    except ValueError as problem:
+        raise SystemExit(str(problem))
+    out = a.out or known_path(tool.card)
+    made.save(out)
+    print('%s knows %d images of %d people. A case further than %.3g from the nearest of them goes to a doctor: about %g %% of the usual cases, and most of what is no such image.'
+          % (tool.name, len(made.points), made.people, made.limit, 100 * refused))
+    if a.images:
+        print('Every image of the folder counts as one of a person of its own. Where a person has several, name the people in a table (--cases, with a column person), '
+              'or far more of the usual cases go to a doctor.')
+    if made.limit <= ROUNDING:
+        print('Nearly every image has a copy among the others, so almost any new one will go to a doctor. Leave the copies out, or name the people.')
+    print('written to %s' % out)
+    if Path(out).absolute() != Path(known_path(tool.card)):
+        print('The card does not look there. Add to it:  known: %s' % Path(out).absolute().as_posix())
+
+
 def phone(a):
+    from .phone import check
     from .phone import serve as serve_page
-    serve_page(make_agent(a), a.host, a.port, a.key)
+    from .tunnel import NoTunnel, need_cloudflared
+    try:
+        if a.online:
+            need_cloudflared()                                   # all this before the model is loaded, which takes its time
+        try:
+            check(a.host, a.port, a.key, a.online, a.public_url)
+        except ValueError as problem:
+            raise SystemExit(str(problem))
+        serve_page(make_agent(a), a.host, a.port, a.key, a.online, a.public_url)
+    except NoTunnel as problem:                                  # said in words, not as a trace
+        raise SystemExit(str(problem))
+    except OSError as problem:
+        if problem.errno != errno.EADDRINUSE:
+            raise
+        raise SystemExit('Port %d is taken by another program on this machine. Another one: --port %d' % (a.port or 8000, (a.port or 8000) + 1))
 
 
 def serve(a):
@@ -144,6 +216,8 @@ def offline(a):
             t_out, t_in = one['limits'][made['tool'].by]
             print('  %-28s absent up to %s, present from %s%s' % (finding, 'never' if t_out is None else '%.3f' % t_out, 'never' if t_in is None else '%.3f' % t_in,
                                                                  '   (%s)' % one['problem'] if one.get('problem') else ''))
+        if Path(known_path(card)).exists():
+            print('The tool refers images of another kind than those it knows. The app does not: the phone has no such check.')
         print('Show it with: medgemma-tools offline --out %s --serve' % a.out)
     elif not a.serve:
         raise SystemExit('offline: a card to make the app from, or --serve to show the one in --out')
@@ -154,15 +228,28 @@ def offline(a):
             raise SystemExit(str(problem))
 
 
+def scores_of(results):
+    """where the scores of a file of results go: into a table beside it. One that lies there and holds something else, the cases say, stays as it is"""
+    path, first = Path(results).with_suffix('.csv'), ''
+    if path.exists():
+        with open(path, encoding='utf-8', errors='replace') as f:
+            first = f.readline()
+    if path == Path(results) or first and not first.startswith('arm,site,finding,'):
+        raise SystemExit('The scores of %s would be written to %s, which is no table of scores. Give the results another name, one that ends in .jsonl.' % (results, path))
+    return path
+
+
 def evaluate(a):
+    scores_of(a.out)                                             # said now, not after hours of reading
     agent = make_agent(a)
     records = agent.run_dataset(read_cases(a.cases, agent.tools), out=a.out)
     report(records, a.out)
 
 
 def report(records, path=None):
+    path = path and scores_of(path)
     rows = E.score(records)
-    E.show(rows, path and Path(path).with_suffix('.csv'))
+    E.show(rows, path)
     if not rows:
         print('no truth given for the cases: nothing to score')
     print('\n'.join(E.summary(records)))
@@ -184,6 +271,7 @@ def main(argv=None):
         p.add_argument('--blind', action='store_true', help='the model does not see the image, only the tools')
         p.add_argument('--hide-limits', action='store_true', help='the tools do not tell the model their limits and verdicts (the guard still uses them)')
         p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
+        p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case')
 
     p = sub.add_parser('run', help='one case through the agent')
     agent_options(p)
@@ -196,12 +284,21 @@ def main(argv=None):
     p.add_argument('card')
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument('--cases', help='a .csv file of validation cases; the network is run on them')
-    source.add_argument('--data', help='a .npz file with p, y and optionally person, worked out before')
+    source.add_argument('--data', help='a .npz file with p, y and optionally person, worked out before (for a card with a seed: and seed and device)')
     p.add_argument('--missed', type=float, help='allowed share of the cases with a finding that are reported as absent (default: the card, else 0.05)')
     p.add_argument('--false-alarm', type=float, help='allowed share of the cases without it that are reported as present (default: the card, else 0.05)')
     p.add_argument('--delta', type=float, default=0.05, help='allowed chance that the limits do not hold')
     p.add_argument('--out', help='where to write the limits (default: the place the card names, else next to the card)')
     p.set_defaults(do=calibrate)
+
+    p = sub.add_parser('known', help='show a tool the images it knows: it then refers whatever is unlike them')
+    p.add_argument('card')
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--images', metavar='FOLDER', help='images of the kind the tool is for, 100 or more and none the network was trained on; nobody has to say what is on them')
+    source.add_argument('--cases', help='a .csv file of them instead, where one person has several: with a column person')
+    p.add_argument('--refused', type=float, help='share of the usual cases that may go to a doctor for nothing (default: the card, else 0.01)')
+    p.add_argument('--out', help='where to write them (default: the place the card names, else next to the card)')
+    p.set_defaults(do=known)
 
     p = sub.add_parser('offline', help='the tool as a web app that runs on the phone itself, without a network')
     p.add_argument('card', nargs='?', help='the tool card; without it, --serve shows the app that is in --out already')
@@ -219,7 +316,7 @@ def main(argv=None):
     p = sub.add_parser('evaluate', help='a set of cases through the agent, scored')
     agent_options(p)
     p.add_argument('--cases', required=True, help='a .csv file of cases')
-    p.add_argument('--out', required=True, help='a .jsonl file, one line per case; a stopped run goes on where it stopped')
+    p.add_argument('--out', required=True, help='a .jsonl file, one line per case; a stopped run goes on where it stopped. The scores go into a .csv of the same name')
     p.set_defaults(do=evaluate)
 
     p = sub.add_parser('score', help='the scores of a finished run')
@@ -231,11 +328,15 @@ def main(argv=None):
     p.add_argument('second')
     p.set_defaults(do=lambda a: print('\n'.join(E.compare(E.read(a.first), E.read(a.second)))))
 
-    p = sub.add_parser('phone', help='a page for a phone in the same network: the agent reads its images on this machine')
+    p = sub.add_parser('phone', help='a page for a phone, in the same network or online: the agent reads its images on this machine')
     agent_options(p)
-    p.add_argument('--host', default='0.0.0.0', help='where to listen: 0.0.0.0 (default) is every network this machine is in, 127.0.0.1 this machine alone')
-    p.add_argument('--port', type=int, default=8000)
-    p.add_argument('--key', help='the lock in the address of the page, 8 characters or more (default: a new one at every start)')
+    way = p.add_mutually_exclusive_group()
+    way.add_argument('--online', action='store_true', help='an address on the internet for the page, by a tunnel of Cloudflare; needs the program cloudflared')
+    way.add_argument('--public-url', help='the address the internet reaches the page at, over https, where you have a tunnel or a host of your own')
+    p.add_argument('--host', help='where to listen: 0.0.0.0 is every network this machine is in, 127.0.0.1 this machine alone '
+                                  '(default: 0.0.0.0; with --online or --public-url 127.0.0.1)')
+    p.add_argument('--port', type=int, help='default: 8000; with --online any that is free')
+    p.add_argument('--key', help='the lock in the address of the page, 8 characters or more, online 16 (default: a new one at every start)')
     p.set_defaults(do=phone)
 
     p = sub.add_parser('serve', help='the tools as an MCP server, for Claude to call')

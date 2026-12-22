@@ -60,6 +60,29 @@ def test_a_malformed_decision_is_no_decision(wrong):
     assert run(SURE_HEALTHY, LOOK, wrong) == ('refer', [], 'no valid decision from the model')
 
 
+@pytest.mark.parametrize('wrong, told', [
+    (decision('report', ['DR'], ['DR']), '"DR" stands in both lists'),
+    (decision('report', [], []), '"DR" stands in neither list'),
+    (call('submit_decision', action='final_diagnosis', findings_present='DR', findings_absent=[], reason='r'), '"DR" stands in neither list'),
+    (decision('report', ['glaucoma'], ['DR']), '"glaucoma" is no finding of the tools'),
+    (decision('report', ['DR', 7]), '"7" is no finding of the tools'),
+    (decision('approve', ['DR']), 'the action is one of final_diagnosis, doctor_reads'),
+    ({'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': None}]}, 'the action is one of final_diagnosis, doctor_reads'),
+])
+def test_a_second_try_for_a_malformed_decision(wrong, told):
+    right, llm = decision('report', ['DR']), ScriptedLLM([LOOK, wrong, decision('report', ['DR'])])
+    result = Agent(llm, [toy_tool()], second_try=True).run(dict(id='7', samples={'classify': SURE_ILL}))
+    assert (result['action'], result['findings_present'], result['why']) == ('report', ['DR'], 'model and validated rule agree')
+    answers = [json.loads(m['content']) for m in result['messages'] if m['role'] == 'tool']
+    assert answers[1]['error'].startswith('This is no decision: %s. Put every finding' % told) and answers[2] == {'status': 'received'}
+    # one, not several; and the guard asks the rule all the same
+    second = dict(second_try=True)
+    assert run(SURE_ILL, LOOK, wrong, wrong, right, **second) == ('refer', [], 'no valid decision from the model')
+    assert run(SURE_ILL, LOOK, wrong, **second) == ('refer', [], 'no valid decision from the model')                          # then silence
+    assert run(SURE_HEALTHY, LOOK, wrong, right, **second) == ('refer', [], 'model and tool disagree')
+    assert run(UNSURE, LOOK, wrong, right, **second) == ('refer', [], 'outside the validated limits')
+
+
 def test_the_result_of_another_case_does_not_count():
     assert run(SURE_ILL, call('classify', case_id='8'), decision('report', ['DR'])) == ('refer', [], 'no valid decision from the model')
     assert run(SURE_ILL, call('no_such_tool', case_id='7'), decision('report', ['DR']))[0] == 'refer'
@@ -92,6 +115,14 @@ def test_reasoning_goes_back_with_the_call_and_the_turns_are_kept_word_for_word(
     r = Agent(ScriptedLLM(script), [toy_tool()], hand_back_reasoning=False).run(dict(id='7', samples={'classify': SURE_ILL}))
     assert [m.get('reasoning') for m in r['messages'] if m['role'] == 'assistant'] == ['', ''] and r['raw'] == ['A', 'B']
     assert (r['action'], r['findings_present']) == ('report', ['DR'])
+
+
+def test_whoever_shows_a_case_is_told_of_every_step():
+    steps = []
+    result = Agent(MockLLM(), toy_tool()).run({'id': 'c', 'samples': {'classify': SURE_ILL}}, on_turn=lambda messages, raw: steps.append(([m['role'] for m in messages[2:]], len(raw))))
+    # after the instructions and the question: the model's call, the tool's answer, the model's decision, its receipt
+    said = ['assistant', 'tool', 'assistant', 'tool']
+    assert steps == [(said[:1], 1), (said[:2], 1), (said[:3], 2), (said, 2)] and [m['role'] for m in result['messages'][2:]] == said
 
 
 def test_what_the_result_holds():
@@ -131,6 +162,9 @@ def test_guard_table():
     assert guard(report('A', 'B'), {'A': 'present', 'B': None}) == ('report', ['A', 'B'], "the model's word alone, no limits to check it: B")
     assert guard(report('B'), {'A': 'present', 'B': None}) == ('refer', [], 'model and tool disagree')
     assert guard(report('A', 'B'), {'A': 'present', 'B': None}, require_validated=True) == ('refer', [], 'no validated limits')
+    # a case unlike all the tool knows: said first, whatever the model decided and the verdicts are
+    for decision in (None, dict(action='refer'), report('A')):
+        assert guard(decision, {'A': 'present'}, strange=True) == ('refer', [], 'this case is unlike those the tool knows: the numbers say nothing about it')
 
 
 # ------------------------------------------------------------------ several tools, several findings
@@ -156,6 +190,17 @@ RIGHT = decision('report', ['DR', 'Cardiomegaly'], ['Effusion'])
 def test_several_tools_and_findings_all_within_their_limits():
     assert run_two(EYE, CHEST, RIGHT) == ('report', ['Cardiomegaly', 'DR'], 'model and validated rule agree')
     assert run_two(BOTH, RIGHT)[0] == 'report'                                                     # both calls in one turn
+
+
+def test_asked_again_a_tool_gives_its_first_answer_again():
+    # weights drawn anew: the second reading would say present, and a model that only asks often enough would get its case out
+    readings = [UNSURE, SURE_ILL]
+    tool = toy_tool('eye')
+    tool.predict = lambda image: readings.pop(0)
+    r = Agent(ScriptedLLM([EYE, EYE, decision('report', ['DR'])]), tool, see_image=False).run({'id': '7', 'image': None})
+    assert (r['action'], r['why']) == ('refer', 'outside the validated limits') and len(readings) == 1
+    first, again = (json.loads(m['content']) for m in r['messages'] if m['role'] == 'tool' and m['name'] == 'eye')
+    assert first == again == r['tool_answers']['eye']
 
 
 def test_every_tool_must_be_used_before_the_decision():
@@ -335,6 +380,7 @@ def test_the_name_of_a_run_changes_with_every_word_the_model_is_given(monkeypatc
     assert name() == same and Agent(MockLLM(), [toy_tool()], system=A.SYSTEM + ' Be bold.').version() != same
     assert Agent(MockLLM(), [toy_tool(limits=(0.10, 0.71))]).version() != same
     assert Agent(MockLLM(), [toy_tool()], hand_back_reasoning=False).version() != same
+    assert Agent(MockLLM(), [toy_tool()], second_try=True).version() != same
     monkeypatch.setattr(A, 'NO_CALL', 'Call a tool.')                                    # the reminder after a turn without a call
     assert name() != same
 
@@ -344,3 +390,74 @@ def test_records_hold_no_pixels_and_the_rule_even_where_the_model_asked_nothing(
     record = agent.run_dataset([dict(id='a', image=np.zeros((4, 4, 3), np.uint8), samples={'classify': SURE_ILL}, y={'DR': 1})])[0]
     assert record['messages'][1]['content'][0] == {'type': 'image'} and json.loads(json.dumps(record)) == record
     assert (record['action'], record['verdicts'], record['rule'], record['p']) == ('refer', {}, {'DR': 'present'}, {'DR': 0.93})
+
+
+# ------------------------------------------------------------------ the image of a case
+def test_an_image_is_read_the_way_its_camera_was_held(tmp_path):
+    from PIL import Image
+
+    from medgemma_tools.agent import as_image
+    upside_down = Image.new('L', (8, 8), 0)
+    upside_down.paste(200, (0, 4, 8, 8))                                     # bright below, and a note that the camera was held upside down
+    note = Image.Exif()
+    note[0x0112] = 3
+    upside_down.save(tmp_path / 'photo.png', exif=note)
+    with Image.open(tmp_path / 'photo.png') as opened:
+        for image in (str(tmp_path / 'photo.png'), tmp_path / 'photo.png', opened):
+            assert [as_image(image).getpixel((4, y)) for y in (1, 6)] == [200, 0]
+    plain = Image.new('L', (8, 8))
+    assert as_image(plain) is plain
+
+
+def test_the_tools_read_an_image_as_the_model_is_shown_it_whichever_way_it_came(tmp_path):
+    from PIL import Image
+    photo = Image.new('L', (8, 8), 0)
+    photo.paste(250, (0, 4, 8, 8))                                           # bright below, and its camera was held upside down: bright above
+    note = Image.Exif()
+    note[0x0112] = 3
+    photo.save(tmp_path / 'photo.png', exif=note)
+    above = lambda image: np.asarray(image)[:4].mean() / 255  # noqa: E731
+    tool = ClassifierTool(lambda image: [above(image)], 'classify', 'd', ['DR'], version='1')
+    tool.set_limits(0.2, 0.71)
+
+    class Above(MedicalTool):                                                # a tool of another make, which looks at the case itself
+        name, description = 'above', 'Says how bright it is above.'
+
+        def run(self, case):
+            return {'above': round(above(case['image']), 2)}, {}
+
+    agent = Agent(MockLLM(), [tool, Above()])
+    with Image.open(tmp_path / 'photo.png') as opened:
+        for image in (str(tmp_path / 'photo.png'), opened, {'id': '7', 'image': opened}):
+            r = agent.run(image)
+            assert np.asarray(r['messages'][1]['content'][0]['image'])[[0, 7], 0, 0].tolist() == [250, 0]
+            assert (r['findings'][0]['probability'], r['tool_answers']['above']) == (0.98, {'above': 0.98})
+        # the tool asked without the agent, as for its limits
+        assert tool.run({'id': '7', 'image': opened})[1] == {'DR': 'present'} and np.isclose(tool.predict_many([{'image': opened}]), 250 / 255).all()
+
+
+@pytest.mark.parametrize('kind', ['JPEG', 'PNG'])
+def test_a_note_of_the_camera_that_nobody_can_read_turns_nothing(tmp_path, kind):
+    from PIL import Image
+
+    from medgemma_tools.pages import open_image
+    path, seen = tmp_path / 'photo', []
+    Image.new('L', (8, 4), 250).save(path, kind, exif=b'Exif\x00\x00garbagegarbage')               # a picture any viewer shows
+    tool = ClassifierTool(lambda image: seen.append(image.size) or [0.98], 'classify', 'd', ['DR'], version='1')
+    tool.set_limits(0.2, 0.71)
+    with Image.open(path) as opened:
+        for image in (path, opened, open_image(path.read_bytes())):
+            assert Agent(MockLLM(), tool).run(image)['action'] == 'report'
+    assert seen == [(8, 4)] * 3
+
+
+def test_an_image_of_16_bits_is_not_shown_as_a_white_one():
+    from PIL import Image
+    dark = Image.fromarray(np.full((8, 8), 2600, dtype=np.uint16))           # 4 % of 65535; PIL makes every value above 255 white
+    tool = toy_tool('eye')
+    tool.predict = lambda image: SURE_HEALTHY
+    script = [EYE, decision('report', [], ['DR'])]
+    for image in (dark, dark.convert('I'), dark.convert('F')):
+        with pytest.raises(ValueError, match='16 bits a pixel.*save it with 8 bits'):
+            Agent(ScriptedLLM(script), tool).run({'id': '7', 'image': image})
+    assert Agent(ScriptedLLM(script), tool, see_image=False).run({'id': '7', 'image': dark})['action'] == 'report'      # a tool may read it itself

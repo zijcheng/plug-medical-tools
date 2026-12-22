@@ -10,8 +10,11 @@ import re
 import warnings
 
 from .display import STYLE, thumbnail
+from .tool import upright
 
 MAX_BYTES = 20 << 20                                 # an upload larger than this is refused
+TOO_LARGE = 'The image is larger than %d MB.' % (MAX_BYTES >> 20)
+FORMATS = ('JPEG', 'PNG', 'WEBP', 'TIFF', 'BMP')     # Pillow knows many more, and for some of them it starts other programs on what a stranger sent
 
 PAGE_STYLE = """
 html { color-scheme: light dark; }
@@ -37,12 +40,27 @@ file.onchange = async () => {
   if (!file.files.length) return;
   said.textContent = 'Sending the image ...';
   try {
+    if (file.files[0].size > MAX_BYTES) throw 'TOO_LARGE';
     const answer = await fetch(location.href, {method: 'PUT', body: file.files[0]});
-    if (!answer.ok) said.textContent = await answer.text();
-    else if (answer.headers.get('Location')) location.assign(answer.headers.get('Location'));
+    // a tunnel answers for a page that is gone, and what it says is a page of its own
+    if (!answer.ok) throw answer.status < 500 && /^text\\/plain/.test(answer.headers.get('Content-Type')) ? await answer.text() : '';
+    if (answer.headers.get('Location')) location.assign(answer.headers.get('Location'));
     else location.reload();
-  } catch (error) { said.textContent = 'The image could not be sent. Try again.'; }
+  } catch (why) { said.textContent = typeof why === 'string' && why || 'The image could not be sent. Try again.'; }
+  file.value = '';                                   // or the same image, chosen again, would be no change and would not be sent
 };
+</script>""".replace('MAX_BYTES', str(MAX_BYTES)).replace('TOO_LARGE', TOO_LARGE)
+
+# The page of a case that is being read asks for itself again. By the tag alone a browser would stay on the error page of a tunnel that was away for a moment.
+AGAIN = """<noscript><meta http-equiv="refresh" content="SECONDS"></noscript><script>
+(async function again() {
+  await new Promise(go => setTimeout(go, SECONDS * 1000));
+  try {
+    if ((await fetch(location.href)).status < 500) return location.reload();
+  } catch (no_connection) {}
+  document.querySelector('.mgt-why').textContent = 'There is no answer at the moment. This page keeps asking.';
+  again();
+})();
 </script>"""
 
 # Nothing but the page itself: no script, style, picture or request to anywhere else. A page is not kept by a browser or a proxy.
@@ -52,22 +70,16 @@ HEADERS = {'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Con
 
 def open_image(data):
     """the bytes of an upload as a PIL image, turned the way its camera held it; ValueError if they are no image"""
-    from PIL import Image, ImageOps
+    from PIL import Image
     try:
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)       # a small file that unfolds to an enormous picture
-            image = Image.open(io.BytesIO(data))
+            image = Image.open(io.BytesIO(data), formats=FORMATS)
             image.load()
             # A phone stores a photograph as the sensor lay and notes how it was held. The tool reads the picture as the user saw it.
-            return ImageOps.exif_transpose(image)
+            return upright(image)
     except Exception:
         raise ValueError('This is no image the server can open. PNG and JPEG are safe choices.') from None
-
-
-def small_copy(image, side):
-    copy = image.convert('RGB')
-    copy.thumbnail((side, side))
-    return copy
 
 
 def check_key(key, least=16):
@@ -78,8 +90,7 @@ def check_key(key, least=16):
 
 def page(title, body, refresh=None):
     """a whole page around a body. refresh: seconds after which the browser asks for the page again (a case that is being read)"""
-    again = '<meta http-equiv="refresh" content="%d">' % refresh if refresh else ''
-    return PAGE % (again, html.escape(title), STYLE + PAGE_STYLE, body)
+    return PAGE % (AGAIN.replace('SECONDS', str(refresh)) if refresh else '', html.escape(title), STYLE + PAGE_STYLE, body)
 
 
 def notice(headline, text, case='', thumb=None, more=''):

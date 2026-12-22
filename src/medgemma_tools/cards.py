@@ -9,11 +9,14 @@
     checkpoint: ${MY_WEIGHTS}/stage3.pt            # handed to the loader; ${NAME} is read from the environment
     loader_args: {architecture: resnet50}          # further arguments of the loader
     samples: 30                                    # passes per case: 1 = deterministic
+    seed: 0                                        # the passes draw the same weights for every case: read twice, a case gets the same numbers (left out: they draw anew)
     activation: sigmoid                            # sigmoid | softmax | none
     preprocess: my_package.models:preprocess       # module:function, image -> tensor of one case (optional)
     limits: chest.limits.json                      # where `medgemma-tools calibrate` writes them (default: next to the card)
     missed: 0.05                                   # the allowed errors, used by `calibrate`
     false_alarm: 0.05
+    known: chest.known.npz                         # where `medgemma-tools known` writes what the network makes of the images the tool knows, not the images (default: next to the card)
+    refused: 0.01                                  # of the usual images, the share that may go to a doctor as unlike the known ones
 
 The loader is called as loader(checkpoint, **loader_args) (without the checkpoint if the card names none) and returns
     a torch network, or a list of them (an ensemble)                -> torch_tools.TorchPredictor does the passes
@@ -35,12 +38,14 @@ import json
 import os
 import re
 import sys
+import warnings
 from pathlib import Path
 
 from .tool import ClassifierTool
 
 KEYS = {'name', 'description', 'modality', 'labels', 'exclude', 'report', 'input', 'loader', 'checkpoint', 'loader_args', 'samples', 'activation',
-        'preprocess', 'mc_dropout', 'autocast', 'device', 'limits', 'by', 'trained_on', 'version', 'missed', 'false_alarm', 'python_path', 'notes', 'offline'}
+        'preprocess', 'mc_dropout', 'autocast', 'device', 'limits', 'by', 'trained_on', 'version', 'missed', 'false_alarm', 'python_path', 'notes', 'offline', 'seed',
+        'known', 'refused'}
 REQUIRED = ('name', 'description', 'labels', 'loader')
 
 
@@ -109,10 +114,14 @@ def limits_path(card):
     return within(card, card['limits']) if card.get('limits') else str(Path(card['file']).with_suffix('')) + '.limits.json'
 
 
+def known_path(card):
+    return within(card, card['known']) if card.get('known') else str(Path(card['file']).with_suffix('')) + '.known.npz'
+
+
 def tool_from_card(card, load_limits=True, **options):
     """The tool of a card (a path, or a card from load_card). options: arguments of ClassifierTool that override the
-    card, e.g. show_limits=False. Limits found at the card's place are loaded (load_limits=False: not, as when they
-    are about to be made again); `tool.card` keeps the card."""
+    card, e.g. show_limits=False. Limits and known images found at the card's places are loaded (load_limits=False: not,
+    as when they are about to be made again); `tool.card` keeps the card."""
     card = load_card(card) if not isinstance(card, dict) else card
     checkpoint = within(card, card['checkpoint']) if card.get('checkpoint') else None
     loaded = resolve(card['loader'], card)(*([checkpoint] if checkpoint else []), **(card.get('loader_args') or {}))
@@ -126,8 +135,10 @@ def tool_from_card(card, load_limits=True, **options):
     if all(hasattr(m, 'parameters') and hasattr(m, 'forward') for m in networks):
         from .torch_tools import TorchPredictor
         predict = TorchPredictor(model, samples, loaded.get('activation', card.get('activation', 'sigmoid')), preprocess, bool(card.get('mc_dropout')),
-                                 loaded.get('autocast', card.get('autocast')), card.get('device'))
+                                 loaded.get('autocast', card.get('autocast')), card.get('device'), card.get('seed'))
     elif callable(model):
+        if card.get('seed') is not None:
+            raise ValueError('%s: seed is for a torch network; a function draws its random numbers itself' % card['file'])
         predict = model if preprocess is None else (lambda x: model(preprocess(x)))
     else:
         raise ValueError('%s: the loader returned neither a network nor a function' % card['file'])
@@ -141,4 +152,12 @@ def tool_from_card(card, load_limits=True, **options):
         allowed = {k: card[k] for k in ('missed', 'false_alarm') if k in card}
         if limits.get('validated') and any(limits['allowed'][k] != v for k, v in allowed.items()):
             raise ValueError('%s: the limits in %s were set for other allowed errors than the card names: calibrate again' % (card['file'], limits_path(card)))
+    if load_limits and Path(known_path(card)).exists():
+        known = tool.load_known(known_path(card))
+        if card.get('refused', known.refused) != known.refused:
+            raise ValueError('%s: the known images in %s were taken for another share of refused cases (%g) than the card names (%g): run `medgemma-tools known` again'
+                             % (card['file'], known_path(card), known.refused, card['refused']))
+    elif load_limits and card.get('known'):
+        warnings.warn('%s: the known images it names are not there (%s). Until `medgemma-tools known` has made them, an image of another kind is answered '
+                      'like any other.' % (card['file'], known_path(card)), stacklevel=2)
     return tool

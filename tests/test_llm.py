@@ -3,6 +3,7 @@ import http.server
 import inspect
 import json
 import threading
+import urllib.request
 
 import pytest
 
@@ -88,6 +89,9 @@ def test_the_mock_calls_every_tool_then_decides_as_the_tools_say():
     d = decide(finding('A', 0.4, verdict_of_the_validated_rule='present'), finding('B', 0.6, verdict_of_the_rule='absent'))
     assert (d['action'], d['findings_present'], d['findings_absent']) == ('final_diagnosis', ['A'], ['B'])
     assert decide(finding('A', 0.9, verdict_of_the_validated_rule='present'), finding('B', 0.3, verdict_of_the_validated_rule='not certain enough: a doctor reads'))['action'] == 'doctor_reads'
+    # a case unlike all the tool knows: that is the reason, not a probability that lies within the limits
+    d = L.MockLLM()(*conversation(('classify', {'this_case': 'unlike every image this tool knows', 'findings': [finding('A', 0.99)]})))['tool_calls'][0]['arguments']
+    assert (d['action'], d['reason']) == ('doctor_reads', 'The case is unlike every image this tool knows.')
     # without verdicts: present from 0.5
     d = decide(finding('A', 0.5), finding('B', 0.499))
     assert (d['action'], d['findings_present'], d['findings_absent']) == ('final_diagnosis', ['A'], ['B'])
@@ -104,7 +108,7 @@ def test_the_scripted_model_says_its_lines_then_nothing():
 
 
 # ------------------------------------------------------------------ a server with the OpenAI interface
-def test_the_server_is_asked_and_read_as_the_interface_says(monkeypatch):
+def test_the_server_is_asked_and_read_as_the_interface_says():
     from PIL import Image
     seen = {}
 
@@ -124,8 +128,6 @@ def test_the_server_is_asked_and_read_as_the_interface_says(monkeypatch):
         def log_message(self, *args):
             pass
 
-    monkeypatch.setenv('no_proxy', '127.0.0.1,localhost')
-    monkeypatch.setenv('NO_PROXY', '127.0.0.1,localhost')
     server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -142,5 +144,78 @@ def test_the_server_is_asked_and_read_as_the_interface_says(monkeypatch):
     body = seen['body']
     assert seen['path'] == '/v1/chat/completions' and body['model'] == 'some-model' and body['temperature'] == 0 and body['tools'] == [{'type': 'function'}]
     assert body['messages'][0]['content'][0]['image_url']['url'].startswith('data:image/png;base64,') and body['messages'][0]['content'][1] == {'type': 'text', 'text': 'Case 7'}
-    assert body['messages'][1]['tool_calls'][0]['function']['arguments'] == '{"case_id": "7"}' and 'reasoning' not in body['messages'][1]
-    assert 'tool_calls' not in body['messages'][3] and body['messages'][3]['reasoning'] == 'thinking'
+    assert body['messages'][1]['tool_calls'][0]['function']['arguments'] == '{"case_id": "7"}' and not {'reasoning', 'reasoning_content'} & set(body['messages'][1])
+    assert 'tool_calls' not in body['messages'][3] and body['messages'][3]['reasoning'] == body['messages'][3]['reasoning_content'] == 'thinking'      # for vLLM, for llama.cpp
+
+
+def test_a_server_that_refuses_and_one_that_is_not_there():
+    from argparse import Namespace
+
+    from medgemma_tools.cli import make_llm
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.answer(404, b'no such page')
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.answer(400, b'{"error": {"message": "the request exceeds the available context size"}}')
+
+        def answer(self, status, body):
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    how = Namespace(llm='server', url='http://127.0.0.1:%d/v1' % server.server_address[1], model='m')
+    try:
+        llm = make_llm(how)                                                      # a server without a list of its models is there all the same
+        with pytest.raises(RuntimeError, match='answered 400: .*exceeds the available context size'):
+            llm([{'role': 'user', 'content': 'x'}], [])
+    finally:
+        server.shutdown()
+        server.server_close()
+    with pytest.raises(SystemExit, match='No language model answers at http://127.0.0.1.*Start its server first'):
+        make_llm(how)                                                            # nothing listens there any more: said at the start, not on the page of the first case
+    with pytest.raises(RuntimeError, match='no language model answers at http://127.0.0.1.*Start its server again'):
+        llm([{'role': 'user', 'content': 'x'}], [])                              # it ended while cases were read
+
+
+def test_the_image_for_a_model_on_this_machine_is_handed_to_no_proxy(monkeypatch):
+    from PIL import Image
+    asked = {'model': [], 'proxy': []}
+
+    def listening(name):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                asked[name].append((self.path, b'data:image/png' in self.rfile.read(int(self.headers['Content-Length']))))
+                body = json.dumps({'choices': [{'message': {'content': name}}]}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+    model, proxy = listening('model'), listening('proxy')
+    for name in ('no_proxy', 'NO_PROXY', 'HTTP_PROXY'):                          # a hospital's machine: a proxy for everything, no exception for the machine itself
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('http_proxy', 'http://127.0.0.1:%d' % proxy.server_address[1])
+    monkeypatch.setattr(urllib.request, '_opener', None)                         # urllib reads the proxies once and keeps them
+    messages = [{'role': 'user', 'content': [{'type': 'image', 'image': Image.new('RGB', (2, 2))}]}]
+    try:
+        assert L.OpenAIServer('http://127.0.0.1:%d/v1' % model.server_address[1], 'm')(messages, [])['content'] == 'model' and not asked['proxy']
+        assert L.OpenAIServer('http://gpu.example.org/v1', 'm')(messages, [])['content'] == 'proxy'          # to another machine it is the way
+    finally:
+        for server in (model, proxy):
+            server.shutdown()
+            server.server_close()
+    assert asked == {'model': [('/v1/chat/completions', True)], 'proxy': [('http://gpu.example.org/v1/chat/completions', True)]}

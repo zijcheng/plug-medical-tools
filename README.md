@@ -51,6 +51,7 @@ git clone https://github.com/zijcheng/plug-medical-tools
 cd plug-medical-tools
 python3 -m venv .venv
 source .venv/bin/activate
+python -m pip install --upgrade pip   # the one that comes with macOS is too old for the next line
 pip install -e ".[torch]"
 python examples/01_quickstart.py
 ```
@@ -86,6 +87,8 @@ hf auth login                         # once, after accepting the model's terms 
 python examples/03_medgemma.py
 ```
 
+This needs Python 3.11 or newer, because the `transformers` it asks for does. The way with llama.cpp, further down, does not.
+
 The model runs on the best device the machine has. Nothing is assumed: a machine without a GPU gets the CPU.
 
 | Machine | Device | Weights loaded as |
@@ -99,14 +102,37 @@ follow the same order.
 
 MedGemma 2 E4B is a 16 GB download. Measured with this package on an NVIDIA RTX A6000 under Linux, it took 15.4 GiB
 of GPU memory at its peak and 30 to 50 seconds a case. It has been run only on NVIDIA cards of 40 GB and more. The Mac
-and Windows paths are covered by tests that stand in for those machines; the model itself has not been run there.
+and Windows paths are covered by tests that stand in for those machines; the full model has not been run there.
+
+**On a machine with less memory**, such as a Mac with 16 GB, a build with 4 bits a weight takes its place: a 6.6 GB
+download, run by [llama.cpp](https://github.com/ggml-org/llama.cpp) (macOS: `brew install llama.cpp`). Start it in one
+terminal and leave it running:
+
+```bash
+llama-server -hf ggml-org/medgemma-2-E4B-it-GGUF:Q4_K_M --image-min-tokens 1120 --image-max-tokens 1120 --reasoning on --reasoning-budget 512 -np 1 -c 12288 -cram 0 --cors-origins localhost --port 8080
+```
+
+In another terminal, name it to `medgemma-tools run`, `evaluate` or `phone`:
+
+```bash
+medgemma-tools phone --tool tool.yaml --llm server --url http://127.0.0.1:8080/v1 --model medgemma-2-E4B-it
+```
+
+- On a Mac with an M3 and 16 GB, on battery in Low Power Mode, a case took 1.5 to 2.5 minutes.
+- llama.cpp gives an image 280 tokens unless told otherwise; MedGemma 2 was trained with 1120.
+- The reasoning ends after 512 tokens, because now and then it runs in a circle.
+- `--cors-origins localhost` keeps the web pages open in your browser away from the model.
+- **The compressed model is not the full one.** In its makers' test it chose another next word in 7 of 100 places. Here it
+  now and then put a finding into both lists of its decision, "present" and "absent", which is no decision and refers the
+  case. `--second-try`, for the same three commands, tells the model once what is wrong; the guard has the last word all the
+  same.
 
 ## Your model as a tool
 
 | You have | You write |
 |---|---|
 | A function | `@medical_tool(name=..., description=..., labels=[...])` above it |
-| A PyTorch network | `ClassifierTool.from_torch(network, name=..., description=..., labels=[...], preprocess=...)` |
+| A PyTorch network | `ClassifierTool.from_torch(network, name=..., description=..., labels=[...], preprocess=..., version='stage 3')` |
 | Weights and a loader | A YAML card, then `tool_from_card('tool.yaml')` ([example](examples/card/tool.yaml)) |
 
 A tool returns `[labels]` for one deterministic pass, or `[passes, labels]` for a Bayesian model. From several passes
@@ -133,12 +159,50 @@ to lie on one side. The limits are taken only where the two errors are shown to 
 
 - The **guard** lets a case out only when the model's decision and the limits agree. The model can add referrals; it
   cannot remove one.
-- Limits belong to **one version of the weights**. After further training they are refused; calibrate again.
+- Limits belong to **one version of the weights**. After further training they are refused; calibrate again. A card knows
+  its weights by the checksum of their file. In code, `version` names them: give every stage a name of its own.
 - **Without limits** a tool still runs, for trying things out. Its findings then go out on the model's word alone,
   and the result says so.
+- **The same image, the same numbers.** A Bayesian tool draws new weights at every reading, so a case near a limit can
+  come out differently the second time. With `seed: 0` on the card, or `seed=0` in `from_torch`, it draws the same ones
+  for every case. Take any number, and never the one that scores best. Choose it before `calibrate`: limits made without
+  it are refused. From the same number an NVIDIA card, a Mac's GPU and a CPU draw different weights, so limits set on one
+  of them are refused on another: calibrate on the kind of machine that will read the cases, or leave `seed` out. What the
+  model writes can still differ: it is told the number of the case, and every upload is a case of its own.
+- **Interval or probability?** `calibrate` sets limits for both, at the same allowed errors, and prints how many of the
+  validation cases each decides without a doctor: for each finding, and for all of them in one case, because a case goes
+  out as a whole. The interval is used unless the card says `by: probability`. If the averaged probability is right, no
+  other rule decides more cases at the same errors: passes that disagree draw it towards the middle, so the uncertainty
+  is in it already. Picking the rule with the better share on these same cases can double the chance (5 %) that a limit
+  is wrong.
 
 The limits hold for cases like the validation cases. They promise nothing for another hospital, scanner or
 population, and which errors are acceptable is a clinical decision: 5 % is a placeholder.
+
+### Images of another kind
+
+A network answers every image, also one that shows nothing it was trained on, and the uncertainty of its weights does not
+reliably notice: the passes can agree on a picture of anything. So show the tool images of the kind it is for, one for
+each of a few hundred people (100 at least), such as its validation images. Nobody has to say what is on them:
+
+```bash
+medgemma-tools known tool.yaml --images folder
+```
+
+From then on it refers every case that is unlike all of them, whatever its probability, and about 1 % of the usual ones
+with it (`--refused`).
+
+- **It stops most pictures of other things, not all**, and the more people it has seen, the fewer pass. It is no check of
+  quality: an image of the right kind that is too dark or cut off can pass. And it sees no more than the network does: to
+  the small one of `examples/card`, some empty grey pictures look like an image it knows.
+- **Not the images it was trained on.** The network has fitted those, and new ones lie further out: in a small test 9 to
+  24 % of the usual images were then refused, not 1 %.
+- **Where a person has several images, say so**: `--cases table.csv` with the columns `image` and `person`. A folder counts
+  every image as another person's; the images of one would vouch for each other, and most new people would be refused.
+- **Limits set before still hold**, because the check only adds referrals.
+- It measures how far a case lies from its nearest known one in what the last layer of the network reads
+  ([deep nearest neighbours](https://arxiv.org/abs/2204.06507)), so it needs a PyTorch network, and like the limits it
+  belongs to one version of the weights. Those numbers are kept beside the card, in `tool.known.npz`; the images are not.
 
 ## Results
 
@@ -164,22 +228,46 @@ as with `medgemma-tools run`. Under the card stands everything the model wrote, 
 text, each call with its arguments, what each tool answered, and every turn word for word. From Python: `from medgemma_tools.phone import serve`, then
 `serve(Agent(MedGemma(), [classify_pneumonia]))`.
 
-- **The image goes from the phone to your machine and no further.** It is held in memory, never written to a file,
-  and dropped when it has been read; what the model wrote is kept as text, without the image. Within the network it
-  travels without https: use a network you trust.
+- **The image goes from the phone to your machine and no further** (online it takes [another way](#online-from-any-network)).
+  It is held in memory, never written to a file, and dropped when it has been read. A small copy for the result card
+  (112 pixels) and what the model wrote stay until the case is forgotten. Within the network it travels without https:
+  use a network you trust.
 - **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
   result are forgotten an hour after the image came.
-- **One image is read at a time**, in the order they came. The page waits and draws itself anew.
+- **One image is read at a time**, in the order they came. The page shows what the model has written so far, and the
+  result when it is there.
 - **The first start** may bring a question from macOS or Windows whether Python may accept connections. Allow it, or
   the phone cannot reach the page.
 - **The stand-in model writes two lines, not a reading.** With `--llm mock` the page shows what a model would be
   shown and answered, but only MedGemma 2 looks at the image and reasons about it.
-- **An image of another kind than the tool was trained on** gets numbers all the same, and they mean nothing: the
-  example network knows 32 by 32 squares of noise, and on a photograph its passes scatter from 0 to 1. A wide interval
-  says the network does not know the image; the case is then referred.
+- **An image of another kind than the tool was trained on** gets numbers all the same, and they mean nothing. Its passes
+  may scatter or agree, so the interval is no reliable warning. [Show the tool the images it
+  knows](#images-of-another-kind), and it refers most of the others.
 
-It needs nothing beyond the package. It has been run with the stand-in model and a browser the size of a phone, not
-yet with MedGemma 2 behind it or from a phone.
+It needs nothing beyond the package. With `pip install -e ".[phone]"` the terminal also shows the address as a code for
+the phone's camera, which saves typing it. It has been run with MedGemma 2 behind it (the build with 4 bits a weight, on
+a Mac), near by and online, in a browser the size of a phone, and its page has been opened on an iPhone.
+
+### Online, from any network
+
+```bash
+medgemma-tools phone --tool examples/card/tool.yaml --llm mock --online
+```
+
+The same page at an address on the internet, over https, for a phone anywhere. A quick tunnel of Cloudflare leads from
+that address to your machine. The program `cloudflared` opens it, without an account and without a change to your router
+(macOS: `brew install cloudflared`; [other systems](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)).
+
+- **The image passes through Cloudflare**, where it is in the clear between two stretches of https. The page says so
+  before an image is chosen. For the images of patients, ask first whoever answers for them.
+- **Whoever has the address can use the tools.** Online the key in it has 24 letters, and your machine answers the tunnel
+  alone, not its own network.
+- **The address lasts as long as the command runs**; the next start brings another one, and Cloudflare promises nothing
+  about how long such a tunnel stays up. An address that stays needs a tunnel or a host of your own, which leads to
+  `http://127.0.0.1:8000` on your machine (`--port` for another number): `--public-url https://eyes.example.org --key ...`
+  in the place of `--online`, with a key of 16 characters or more.
+- **Your machine does the work, so it has to stay awake.** On a Mac: `caffeinate -i medgemma-tools phone ...`, and leave
+  the lid open.
 
 ## From Claude, on a phone
 
@@ -275,7 +363,8 @@ What the export does so that the phone gives what your machine gives:
 - **The folder holds the weights.** Whoever can open its address can copy them: a tunnel's address is public for as
   long as the tunnel runs. No validation image goes into the folder.
 - **What the phone cannot do:** anything before the network other than the declared steps (a crop to the organ, a
-  segmentation), and images that are not 8-bit PNG or JPEG. A JPEG is decoded by the phone's own decoder, whose pixels
+  segmentation), images that are not 8-bit PNG or JPEG, the [check for images of another kind](#images-of-another-kind),
+  and the same draws for every case (`seed`). A JPEG is decoded by the phone's own decoder, whose pixels
   can differ from your machine's by a grey level or two.
 - **Size and speed** are those of the network: the folder is the ONNX file (in parts of 32 MB where it is larger)
   plus 15 MB for the runtime ([onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web), fetched from the npm
@@ -297,6 +386,7 @@ From Python: `from medgemma_tools.offline import export`.
 ```bash
 python examples/card/make_cases.py        # made-up images, tables of cases and a small trained network
 medgemma-tools calibrate examples/card/tool.yaml --cases examples/card/cases/validation.csv
+medgemma-tools known     examples/card/tool.yaml --cases examples/card/cases/validation.csv
 medgemma-tools run       --tool examples/card/tool.yaml --image examples/card/cases/images/test_0.png --llm mock
 medgemma-tools evaluate  --tool examples/card/tool.yaml --cases examples/card/cases/test.csv --out results.jsonl --llm mock
 ```
@@ -314,11 +404,12 @@ are above ([on a phone](#on-a-phone), [from Claude](#from-claude-on-a-phone),
 | [`examples/02_pytorch_bayesian.py`](examples/02_pytorch_bayesian.py) | A PyTorch network with Monte Carlo dropout; limits after further training |
 | [`examples/03_medgemma.py`](examples/03_medgemma.py) | MedGemma 2 itself |
 | [`examples/card/`](examples/card) | A tool described in YAML, for the command line |
+| [`examples/fundus/`](examples/fundus) | A real one: a Bayesian ViT-B/14 for fundus photographs, with the preparation of its images (its weights are not public) |
 
 ## Tests
 
 ```bash
-pip install -e ".[test,torch,mcp,offline]"   # leave out mcp and offline on Python 3.9: their tests are then skipped
+pip install -e ".[test,torch,mcp,offline,fundus,phone]"   # leave out mcp and offline on Python 3.9: their tests are then skipped
 pytest                          # offline, on a CPU
 pytest -m "not mutation"        # the quick part
 ```
@@ -328,5 +419,6 @@ time and require the suite to notice.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). MedGemma 2 has terms of its own. This repository holds no model weights and no
-patients' data.
+MIT, see [LICENSE](LICENSE), with one exception: [`examples/fundus/fundus_crop.py`](examples/fundus/fundus_crop.py) follows
+code that is for non-commercial use only, and so is it (CC BY-NC-SA 4.0). MedGemma 2 has terms of its own. This
+repository holds no model weights and no patients' data.

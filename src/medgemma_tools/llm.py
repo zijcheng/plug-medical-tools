@@ -14,8 +14,12 @@ import base64
 import io
 import json
 import re
+import urllib.error
 import urllib.request
 import zlib
+from urllib.parse import urlsplit
+
+from .tool import UNLIKE
 
 QUOTE = '<|"|>'
 
@@ -154,22 +158,43 @@ class MedGemma:
 
 
 # ------------------------------------------------------------------------------------- a server
+THIS_MACHINE = ('127.0.0.1', 'localhost', '::1')
+
+
+def ask(request, timeout):
+    """urlopen, but a server on this machine is asked directly: Python would hand a request with the image in it to the web proxy
+    of the system, which is another machine and cannot reach this one's server anyway"""
+    here = urlsplit(getattr(request, 'full_url', request)).hostname in THIS_MACHINE
+    return (urllib.request.build_opener(urllib.request.ProxyHandler({})).open if here else urllib.request.urlopen)(request, timeout=timeout)
+
+
 class OpenAIServer:
-    """A server with the OpenAI chat interface, e.g. vLLM started with --enable-auto-tool-choice --tool-call-parser gemma4.
-    url: up to and including /v1. Tested against a stand-in server only."""
+    """A server with the OpenAI chat interface: llama.cpp's llama-server (the README has the command), or vLLM started with
+    --enable-auto-tool-choice --tool-call-parser gemma4. url: up to and including /v1. Run with llama.cpp 1.2.0 and MedGemma 2;
+    not yet with vLLM."""
 
     def __init__(self, url, model, max_new_tokens=1024):
-        self.url, self.model, self.max_new_tokens = url.rstrip('/') + '/chat/completions', model, max_new_tokens
+        self.address, self.model, self.max_new_tokens = url.rstrip('/'), model, max_new_tokens
+        self.url = self.address + '/chat/completions'
 
     def describe(self):
         return dict(server=self.model, max_new_tokens=self.max_new_tokens)
+
+    def there(self):
+        """OSError if nothing answers at the address; whatever answers will do"""
+        try:
+            ask(self.address + '/models', timeout=10).close()
+        except urllib.error.HTTPError:
+            pass
 
     @staticmethod
     def convert(message):
         m = dict(message)
         if isinstance(m.get('content'), list):
             m['content'] = [{'type': 'image_url', 'image_url': {'url': OpenAIServer.encode(c['image'])}} if c['type'] == 'image' else c for c in m['content']]
-        if not m.get('reasoning'):
+        if m.get('reasoning'):
+            m['reasoning_content'] = m['reasoning']              # vLLM reads the first name, llama.cpp the second, and neither says so when it reads none
+        else:
             m.pop('reasoning', None)
         if m.get('tool_calls'):
             m['tool_calls'] = [dict(c, function=dict(c['function'], arguments=json.dumps(c['function']['arguments']))) for c in m['tool_calls']]
@@ -186,8 +211,13 @@ class OpenAIServer:
     def __call__(self, messages, tools):
         body = dict(model=self.model, messages=[self.convert(m) for m in messages], tools=tools, temperature=0, max_tokens=self.max_new_tokens)
         request = urllib.request.Request(self.url, json.dumps(body).encode(), {'Content-Type': 'application/json'})
-        with urllib.request.urlopen(request, timeout=600) as answer:
-            message = json.load(answer)['choices'][0]['message']
+        try:
+            with ask(request, timeout=600) as answer:
+                message = json.load(answer)['choices'][0]['message']
+        except urllib.error.HTTPError as error:                  # the reason stands in the body: a prompt too long, a model still loading
+            raise RuntimeError('the server of the language model answered %d: %s' % (error.code, error.read(500).decode('utf-8', 'replace'))) from None
+        except OSError as error:                                 # it has ended since the start, or is stuck
+            raise RuntimeError('no language model answers at %s (%s). Start its server again' % (self.address, getattr(error, 'reason', error))) from None
         calls = []
         for c in message.get('tool_calls') or []:
             try:
@@ -196,7 +226,7 @@ class OpenAIServer:
                 arguments = None
             calls.append({'name': c['function']['name'], 'arguments': arguments})
         return {'content': message.get('content') or '', 'tool_calls': calls,
-                'reasoning': message.get('reasoning') or message.get('reasoning_content') or '', 'raw': json.dumps(message)}
+                'reasoning': message.get('reasoning') or message.get('reasoning_content') or '', 'raw': json.dumps(message, ensure_ascii=False)}
 
 
 # ------------------------------------------------------------------------------------- no model
@@ -205,6 +235,8 @@ def follow_the_tools(answers):
     Where a tool gives the verdict of its rule, that verdict; where it gives none, present from a probability of 0.5."""
     present, absent, quoted = [], [], []
     for answer in answers.values():
+        if UNLIKE in answer:
+            return dict(action='doctor_reads', findings_present=[], findings_absent=[], reason='The case is ' + answer[UNLIKE] + '.')
         for f in answer.get('findings', []):
             verdict = f.get('verdict_of_the_validated_rule', f.get('verdict_of_the_rule'))
             if verdict is None:

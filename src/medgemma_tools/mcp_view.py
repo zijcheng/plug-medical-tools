@@ -16,7 +16,7 @@ one added by its address.
 import json
 
 from .display import STYLE
-from .pages import PAGE_STYLE
+from .pages import MAX_BYTES, PAGE_STYLE, TOO_LARGE
 
 URI = 'ui://medgemma-tools/case'
 MIME = 'text/html;profile=mcp-app'
@@ -85,14 +85,15 @@ function take(s, here, note) {                               // after new_case: 
   file.onchange = async () => {
     if (!file.files.length) return;
     said.textContent = 'Sending the image ...';
-    let answer;
     try {
-      answer = await fetch(s.page_for_the_image, {method: 'PUT', body: file.files[0]});
-    } catch (error) {
-      said.textContent = 'The image could not be sent from here. Open ' + s.page_for_the_image + ' and put it there.';
+      if (file.files[0].size > __MAX_BYTES__) throw '__TOO_LARGE__';
+      const answer = await fetch(s.page_for_the_image, {method: 'PUT', body: file.files[0]});
+      if (!answer.ok) throw answer.status < 500 && /^text\\/plain/.test(answer.headers.get('Content-Type')) ? await answer.text() : '';
+    } catch (why) {
+      said.textContent = typeof why === 'string' && why || 'The image could not be sent from here. Open ' + s.page_for_the_image + ' and put it there.';
+      file.value = '';                                       // or the same image, chosen again, would be no change and would not be sent
       return fit();
     }
-    if (!answer.ok) { said.textContent = await answer.text(); return fit(); }
     take(s, true, 'Telling Claude ...');
     let told = false;
     try {
@@ -126,7 +127,7 @@ def view(where, version=''):
     """the page as HTML. where: the sentence under 'Put the image here', which says where the image goes"""
     in_script = json.dumps(where).replace('<', '\\u003c')                        # a text inside a script must not end the script, or begin a comment in it
     return (VIEW.replace('__STYLE__', STYLE + PAGE_STYLE).replace('__WHERE__', in_script).replace('__CARD__', CARD)
-            .replace('__VERSION__', version))
+            .replace('__VERSION__', version).replace('__MAX_BYTES__', str(MAX_BYTES)).replace('__TOO_LARGE__', TOO_LARGE))
 
 
 def resource_meta(public_url):

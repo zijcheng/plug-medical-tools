@@ -1,11 +1,13 @@
 """Tools: registering them, what they answer, their limits."""
 import json
+import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from helpers import SURE_HEALTHY, SURE_ILL, UNSURE, limits_for, near, toy_tool
-from medgemma_tools import ClassifierTool, MedicalTool, medical_tool
+from medgemma_tools import Agent, ClassifierTool, MedicalTool, MockLLM, medical_tool
 from medgemma_tools.tool import as_samples
 
 
@@ -45,6 +47,13 @@ def test_names_must_be_callable_and_labels_distinct():
     for wrong in (dict(name='two words'), dict(name=''), dict(labels=[]), dict(labels=['a', 'a']), dict(exclude=['b']), dict(report=['b']), dict(exclude=['a'])):
         with pytest.raises(ValueError):
             make(**wrong)
+
+
+def test_a_tool_may_read_a_field_that_is_called_features():
+    table, picture = np.array([0.2, 0.6]), np.full((4, 4), 51.0)
+    of_the_table = ClassifierTool(lambda x: [x.mean()], 'read_table', 'd', ['DR'], input='features')
+    of_the_image = ClassifierTool(lambda x: [x.mean() / 255], 'classify', 'd', ['DR'])
+    assert [t.run({'id': '1', 'image': picture, 'features': table})[0]['findings'][0]['probability'] for t in (of_the_table, of_the_image)] == [0.4, 0.2]
 
 
 def test_a_case_without_the_input_is_an_error_not_a_guess():
@@ -151,6 +160,64 @@ def test_limits_of_another_version_are_refused(tmp_path):
         ClassifierTool(None, 'classify', 'd', ['DR'], version='stage 4', limits=str(tmp_path / 'limits.json'))
     with pytest.raises(ValueError, match='calibrate again'):
         ClassifierTool(None, 'classify', 'd', ['DR', 'AMD'], version='stage 3').load_limits(tmp_path / 'limits.json')
+
+
+def test_without_a_version_the_limits_of_other_weights_pass_and_the_tool_says_so(tmp_path):
+    tool = ClassifierTool(None, 'classify', 'd', ['DR'])
+    tool.use_limits(limits_for(tool))
+    with pytest.warns(UserWarning, match='classify has no version, so limits of other weights would be taken for its own'):
+        tool.save_limits(tmp_path / 'limits.json')
+    with pytest.warns(UserWarning, match='has no version'):
+        tool.load_limits(tmp_path / 'limits.json')
+    named = ClassifierTool(None, 'classify', 'd', ['DR'], version='stage 3')
+    named.use_limits(limits_for(named))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        named.save_limits(tmp_path / 'limits.json')
+        named.load_limits(tmp_path / 'limits.json')
+
+
+def test_limits_belong_to_the_draws_they_were_set_with():
+    def network(seed, device='cuda', version='stage 3'):
+        predict = lambda image: [0.5]  # noqa: E731
+        predict.seed, predict.device = seed, SimpleNamespace(type=device)              # as a TorchPredictor names them
+        return ClassifierTool(predict, 'classify', 'd', ['DR'], version=version)
+    limits, free = (network(seed).use_limits(limits_for(network(seed))) for seed in (0, None))
+    assert network(0).use_limits(limits) and network(None, 'mps').use_limits(free)     # drawn anew for every case: such limits hold on every kind of device
+    for theirs, tool, why in (
+            (limits, network(5), 'the random numbers of seed 0 on cuda, and the tool reads with the random numbers of seed 5 on cuda'),
+            (limits, network(0, 'mps'), 'the random numbers of seed 0 on cuda, and the tool reads with the random numbers of seed 0 on mps'),     # other weights, too
+            (limits, network(None), 'the random numbers of seed 0 on cuda, and the tool reads with new random numbers for every case'),
+            (free, network(0), 'new random numbers for every case, and the tool reads with the random numbers of seed 0 on cuda'),
+            (limits, network(0, 'mps', 'stage 4'), None)):
+        with pytest.raises(ValueError, match='these limits were set with %s: calibrate again with the same seed' % why if why else 'Limits belong to one version'):
+            tool.use_limits(theirs)
+
+
+@pytest.mark.parametrize('device', [None, 'cuda'], ids=['no device', 'a device in words'])
+def test_a_predictor_of_ones_own_may_have_a_seed(device):
+    predict = lambda image: [0.5]  # noqa: E731
+    predict.seed, predict.device = 3, device                                           # its own matter: what it draws, and where, is not known here
+    tool = ClassifierTool(predict, 'classify', 'd', ['DR'], version='stage 3')
+    tool.use_limits(limits_for(tool))
+    assert tool.made_from() == dict(tool='classify', findings=['DR'], version='stage 3') and 'seed' not in tool.describe()
+
+
+def test_the_shares_that_calibrate_wrote_down_do_not_rename_a_run():
+    tool, name = toy_tool(), lambda t: Agent(MockLLM(), t, see_image=False).version()  # noqa: E731
+    before = name(tool)
+    tool.limits = dict(tool.limits, decided={'interval': 0.8}, findings={f: dict(one, decided={'interval': 0.8}) for f, one in tool.limits['findings'].items()})
+    assert name(tool) == before
+    tool.limits['findings']['DR']['limits']['interval'][0] += 0.01
+    assert name(tool) != before
+
+
+def test_a_tool_that_makes_its_own_samples_is_asked_for_them():
+    class BothEyes(ClassifierTool):
+        def samples(self, case):
+            return np.maximum(*(np.asarray(self.predict(eye))[None] for eye in case['image']))
+    tool = BothEyes(lambda eye: [eye], 'classify', 'd', ['DR'])
+    assert tool.run({'id': '1', 'image': (0.1, 0.9)})[0]['findings'][0]['probability'] == 0.9
 
 
 def test_an_interval_of_other_passes_is_refused():

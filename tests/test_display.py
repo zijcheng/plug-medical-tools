@@ -294,3 +294,12 @@ def test_show_does_not_stop_at_a_name_the_console_cannot_print(monkeypatch):
     monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(written, encoding='ascii', write_through=True))
     show(result)
     assert written.getvalue().splitlines()[0] == b'Case Fall-\\xe4: Reported: L\\xe4sion \\u80ba'
+
+
+def test_the_small_copy_of_an_image_of_16_bits_shows_what_is_on_it():
+    from medgemma_tools.display import small_copy
+    x = np.full((300, 200), 1000, dtype=np.uint16)
+    x[:150] = 3000                                                           # the upper half brighter: PIL alone would show one white area
+    copy = small_copy(Image.fromarray(x), 60)
+    assert copy.size == (40, 60) and copy.mode == 'RGB' and copy.getpixel((20, 5)) == (255, 255, 255) and copy.getpixel((20, 55)) == (0, 0, 0)
+    assert small_copy(Image.fromarray(np.full((9, 9), 7, dtype=np.uint16))).getpixel((4, 4)) == (0, 0, 0)       # one value everywhere: nothing to divide by

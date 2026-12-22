@@ -17,6 +17,8 @@ env/
 *.safetensors
 *.bin
 *.onnx
+*.onnx.part*
+*.gguf
 *.npy
 *.npz
 *.jsonl
@@ -34,11 +36,26 @@ runs/
 *.jpeg
 *.tif
 *.tiff
+*.bmp
+*.webp
+*.heic
 *.csv
 data/
+# ... and as cameras write them: Linux tells .JPG from .jpg
+*.DCM
+*.PNG
+*.JPG
+*.JPEG
+*.TIF
+*.TIFF
+*.BMP
+*.WEBP
+*.HEIC
+*.CSV
 
 # Limits belong to one version of one network on one set of validation cases: made by `medgemma-tools calibrate`, not shipped
 *.limits.json
+limits.json
 
 # Credentials
 .env

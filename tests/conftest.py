@@ -10,3 +10,11 @@ import pytest
 def on_the_cpu(request, monkeypatch):
     if request.module.__name__ != 'test_real_model' and 'MEDGEMMA_TOOLS_DEVICE' not in os.environ:
         monkeypatch.setenv('MEDGEMMA_TOOLS_DEVICE', 'cpu')
+
+
+@pytest.fixture(autouse=True)
+def no_proxy_for_this_machine(monkeypatch):
+    """The tests ask servers they start themselves, and a proxy of the network could not reach those. What the package does with a proxy
+    has tests of its own, which take this back."""
+    for name in ('no_proxy', 'NO_PROXY'):
+        monkeypatch.setenv(name, '127.0.0.1,localhost')
