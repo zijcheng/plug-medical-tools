@@ -24,11 +24,12 @@ rng = np.random.default_rng(0)
 
 
 def make_images(n):
-    """32 x 32 grey images of noise; half carry a brighter square whose strength varies"""
+    """(grey images of noise, one at a time; which of them have a spot). The spot is a brighter square in the middle whose strength varies.
+    Each is 32 x 32 squares drawn large: MedGemma 2 overlooks what is in an image of 32 x 32 pixels"""
     y = rng.random(n) < 0.5
-    x = rng.normal(128, 32, (n, 32, 32))
-    x[y, 12:20, 12:20] += rng.uniform(10, 50, (int(y.sum()), 1, 1))
-    return [Image.fromarray(np.clip(v, 0, 255).astype(np.uint8)) for v in x], y
+    x = rng.normal(110, 32, (n, 32, 32))
+    x[y, 12:20, 12:20] += rng.uniform(10, 110, (int(y.sum()), 1, 1))
+    return (Image.fromarray(np.clip(v, 0, 255).astype(np.uint8)).resize((448, 448), Image.NEAREST) for v in x), y
 
 
 images, y = make_images(3000)

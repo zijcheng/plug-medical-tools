@@ -105,10 +105,13 @@ class ClassifierTool(MedicalTool):
     show_limits   False: the model is told the numbers but not the limits and the verdict (an experiment; the guard still uses them)
     trained_on    names of the sites the network was trained on; a case with a 'site' is then told whether it is one of them
     version       any text that names this version of the network; limits of another version are refused
+    variance      True: the model is also told the variance of the passes and its root, the standard deviation (several passes only)
+    signs         {name: how it looks}: what the model itself is to look for in the image, before it knows a number (report.py)
+    questions     what it is to describe first, one question each; mild: signs that may be there although every finding is absent
     Outputs of a softmax (one class per case) work as they are: every reported class is read as a yes/no finding."""
 
     def __init__(self, predict, name, description, labels, exclude=(), report=None, modality='image', input='image', limits=None,
-                 by=None, show_limits=True, trained_on=None, version=None, level=0.95):
+                 by=None, show_limits=True, trained_on=None, version=None, level=0.95, variance=False, signs=None, questions=(), mild=()):
         if not re.fullmatch(r'[A-Za-z_][\w.-]*', name or ''):
             raise ValueError('a tool name is a plain function name the model can call (letters, digits, _), got %r' % (name,))
         labels = [labels] if isinstance(labels, str) else list(labels)
@@ -124,7 +127,10 @@ class ClassifierTool(MedicalTool):
         if not self.findings:
             raise ValueError('no finding is left to report')
         self.index = [labels.index(f) for f in self.findings]
-        self.show_limits, self.trained_on, self.version, self.level = show_limits, trained_on, version, level
+        self.show_limits, self.trained_on, self.version, self.level, self.variance = show_limits, trained_on, version, level, bool(variance)
+        self.signs, self.questions, self.mild = dict(signs or {}), list(questions), list(mild)
+        if [s for s in self.mild if s not in self.signs]:
+            raise ValueError('mild: not among the signs: %s' % ', '.join(s for s in self.mild if s not in self.signs))
         self.limits, self.known, self._by = None, None, by
         if limits is not None:
             self.use_limits(limits) if isinstance(limits, dict) else self.load_limits(limits)
@@ -270,7 +276,8 @@ class ClassifierTool(MedicalTool):
     # ------------------------------------------------------------------ the answer
     def read(self, samples):
         """samples [S, n, findings] of the REPORTED findings -> {finding: {'p', 'low', 'high', 'entropy',
-        'model_uncertainty', 'verdict'}}, arrays over the n cases. 'verdict' is None for a finding without limits."""
+        'model_uncertainty', 'variance', 'verdict'}}, arrays over the n cases. 'verdict' is None for a finding without limits, 'variance'
+        (of the passes, on the scale of the probability) for a single pass."""
         samples = np.asarray(samples, dtype=np.float64)
         if self.limits and self.by == 'interval' and self.limits.get('samples') not in (None, len(samples)):
             raise ValueError('%s: the limits were set with %d passes per case, this case has %d; an interval of other passes is another interval'
@@ -282,6 +289,7 @@ class ClassifierTool(MedicalTool):
             f = {k: None if raw[k] is None else raw[k][:, j] if ab is None else C.recalibrate(raw[k][:, j], ab) for k in ('p', 'low', 'high')}
             f['entropy'] = U.entropy(f['p'])
             f['model_uncertainty'] = None if raw['model_uncertainty'] is None else raw['model_uncertainty'][:, j]
+            f['variance'] = U.variance(samples[:, :, j] if ab is None else C.recalibrate(samples[:, :, j], ab))
             f['verdict'] = C.decide(*C.ends(f, self.by), how['limits'][self.by]) if how else None
             out[finding] = f
         return out
@@ -306,6 +314,8 @@ class ClassifierTool(MedicalTool):
             if f['low'] is not None:
                 one['interval_%d' % round(100 * self.level)] = [round(float(f['low'][0]), 3), round(float(f['high'][0]), 3)]
                 one['model_uncertainty_bits'] = round(float(f['model_uncertainty'][0]), 4)
+                if self.variance:
+                    one['variance'], one['standard_deviation'] = float('%.2g' % f['variance'][0]), float('%.2g' % np.sqrt(f['variance'][0]))
             verdicts[finding] = 'refer' if strange else None if f['verdict'] is None else str(f['verdict'][0])
             if f['verdict'] is not None and self.show_limits:
                 t_out, t_in = self.limits['findings'][finding]['limits'][self.by]
@@ -323,10 +333,11 @@ class ClassifierTool(MedicalTool):
         return answer, verdicts
 
     def describe(self):
-        known = {} if self.known is None else dict(known=self.known.describe())          # without them the description stays what it was
+        more = {} if self.known is None else dict(known=self.known.describe())           # without them the description stays what it was
+        more.update({k: v for k, v in dict(variance=self.variance, signs=self.signs, questions=self.questions, mild=self.mild).items() if v})
         limits = self.limits and dict({k: v for k, v in self.limits.items() if k != 'decided'}, findings={
             finding: {k: v for k, v in one.items() if k != 'decided'} for finding, one in self.limits['findings'].items()})      # the shares decide nothing
-        return dict(MedicalTool.describe(self), limits=limits, by=self.by, show_limits=self.show_limits, version=self.version, **self.draws, **known)
+        return dict(MedicalTool.describe(self), limits=limits, by=self.by, show_limits=self.show_limits, version=self.version, **self.draws, **more)
 
 
 def medical_tool(name, description, labels, **options):

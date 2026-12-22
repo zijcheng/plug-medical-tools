@@ -13,3 +13,25 @@ known: tool.known.npz                       # made by `medgemma-tools known`: a 
 
 missed: 0.05                                # allowed: 5 % of the cases with it reported as free of it
 false_alarm: 0.05                           #          5 % of the cases without it reported as having it
+
+variance: true                              # MedGemma is told the mean of the passes and their variance
+
+notes: >-                                    # shown on the page of the app: `medgemma-tools app`
+  This classifier looks for one disease, diabetic retinopathy, moderate or worse. An eye with another disease can come back as "nothing found".
+  For non-commercial use only.
+
+# What MedGemma itself looks for in the photograph, before the network has given its number
+questions:
+  - Where are the optic disc (bright, round, where the vessels meet) and the macula (a darker spot without vessels)? Both are normal.
+  - Are there dark red dots, blots or patches that are not vessels? Where?
+  - Are there bright yellow or white deposits or patches besides the optic disc? Where, and is their edge sharp or soft?
+  - "Is there anything else that a healthy retina does not have: dark or pale areas, scars, swelling, abnormal vessels? Where?"
+signs:
+  microaneurysms: tiny red dots
+  haemorrhages: dark red blots or patches of blood
+  hard exudates: bright yellow, sharp edge
+  cotton-wool spots: pale, soft edge
+  new vessels: fine and tangled
+  drusen: many small dull yellow spots
+  scar or atrophy: pale or dark patch
+mild: [microaneurysms, drusen]              # alone they are no moderate retinopathy: they speak against no "absent"

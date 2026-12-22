@@ -1,0 +1,289 @@
+"""The report: the model looks before it knows a number, the tools read the image themselves, both go into what is written."""
+import json
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from helpers import BRIGHT, DARK, brightness_tool, call, decision, png
+from medgemma_tools import Agent, ClassifierTool, MockLLM, OpenAIServer, result_card, result_text
+from medgemma_tools import agent as A
+from medgemma_tools import report as R
+from medgemma_tools.display import conversation, conversation_card, stage
+from medgemma_tools.known import Known
+
+SIGNS = {'haemorrhages': 'dark red blots', 'hard exudates': 'bright yellow, sharp edge', 'cotton-wool spots': 'pale', 'microaneurysms': 'tiny red dots', 'scar or atrophy': ''}
+EYE = dict(variance=True, signs=SIGNS, questions=['Where is the optic disc?'], mild=['microaneurysms'])
+
+
+def picture(brightness):
+    return Image.new('RGB', (8, 8), (brightness,) * 3)
+
+
+class Writer:
+    """a model whose turns in words and calls are given; it keeps what it was asked"""
+    called = 'MedGemma'
+
+    def __init__(self, words, calls):
+        self.words, self.calls, self.asked = iter(words), iter(calls), []
+
+    def say(self, messages):
+        self.asked.append(('say', [dict(m) for m in messages]))
+        return {'content': next(self.words), 'tool_calls': [], 'raw': 'w'}
+
+    def __call__(self, messages, tools):
+        self.asked.append(('call', [dict(m) for m in messages]))
+        return next(self.calls)
+
+
+def text_of(messages):
+    return '\n'.join(m['content'] if isinstance(m['content'], str) else '\n'.join(c['text'] for c in m['content'] if c['type'] == 'text') for m in messages)
+
+
+SEES = 'The disc is on the left.\nLESION: Hard exudates | around the macula | clear\nLESION: hemorrhage | lower left | possible'
+WRITES = '''FINDINGS: Hard exudates are clear around the macula, and there is a possible hemorrhage in the lower left.
+MEASURED: The probability is 90 % with a variance of 0.0002, which is very sure.
+ASSESSMENT: The hard exudates support the classifier's result.'''
+
+
+def run(words, brightness=BRIGHT, final='report', present=('lesion',), absent=()):
+    llm = Writer(words, [call('classify_lesion', case_id='1'), decision(final, present, absent)])
+    return Agent(llm, [brightness_tool(**EYE)], report=True).run(picture(brightness), case_id='1'), llm
+
+
+def test_it_looks_first_then_the_classifier_reads_the_image_then_it_writes():
+    result, llm = run([SEES, WRITES])
+    assert [kind for kind, _ in llm.asked] == ['say', 'call', 'call', 'say']
+    look, first, second, write = [messages for _, messages in llm.asked]
+    images = [[c for m in messages if isinstance(m['content'], list) for c in m['content'] if c['type'] == 'image'] for messages in (look, first, second, write)]
+    assert [len(i) for i in images] == [1, 1, 1, 1]                              # the image is in front of it in every turn
+    assert 'classif' not in text_of(look) and 'tool' not in text_of(look).replace('examination tools', '') and 'probability' not in text_of(look)       # no number, and no word of one
+    assert '1. Where is the optic disc?' in text_of(look) and 'haemorrhages (dark red blots), hard exudates (bright yellow, sharp edge)' in text_of(look)
+    assert first[0]['content'] == R.WEIGH and '- clearly there: hard exudates, around the macula\n- possibly there: haemorrhages, lower left' in text_of(first)
+    told = json.loads(second[-1]['content'])['findings'][0]
+    assert (told['probability'], told['variance'], told['standard_deviation']) == (0.902, 0.0002, 0.014)
+    assert write[:3] == look + [write[2]] and write[2]['content'] == SEES       # the report goes on where the look ended
+    assert 'probability 0.902, variance 0.0002, 95 % interval 0.892 to 0.911' in text_of(write[3:])
+    assert 'it goes out as present: lesion.' in text_of(write[3:])
+    assert result['seen'] == [dict(sign='hard exudates', place='around the macula', clear=True), dict(sign='haemorrhages', place='lower left', clear=False)]
+    assert result['action'] == 'report' and {k: v['by'] for k, v in result['report'].items()} == dict(findings='model', measured='model', assessment='model', next_step='program')
+    assert result['report']['assessment']['text'] == "The hard exudates support the classifier's result."
+
+
+def test_the_case_may_be_named_as_the_question_names_it():
+    for name, asked in (('Case 1', 3), ('Case 2', 4), ('2', 4)):                 # another case is still refused, and costs a turn
+        llm = Writer([SEES, WRITES], [call('classify_lesion', case_id=name)] + [call('classify_lesion', case_id='1')] * (asked - 3) + [decision('report', ['lesion'])])
+        result = Agent(llm, [brightness_tool(**EYE)], report=True).run(picture(BRIGHT), case_id='1')
+        assert (result['action'], len(llm.asked)) == ('report', asked + 1), name
+
+
+def test_the_classifier_gets_the_image_and_not_the_notes():
+    seen = []
+    tool = ClassifierTool(lambda image: seen.append(image) or [[0.9], [0.92]], 'classify_lesion', 'd', ['lesion'], **EYE)
+    tool.set_limits(0.2, 0.8)
+    llm = Writer([SEES, WRITES], [call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
+    Agent(llm, [tool], report=True).run(picture(BRIGHT), case_id='1')
+    assert len(seen) == 1 and np.array_equal(np.asarray(seen[0]), np.asarray(picture(BRIGHT)))
+
+
+def test_what_it_saw_before_the_number_counts_against_the_number():
+    # the tool says absent and the model gives in to it, but it had seen blood: a doctor reads
+    for sees, action in (('LESION: haemorrhages | upper left | clear', 'refer'), ('LESION: haemorrhages | upper left | possible', 'report'),
+                         ('LESION: microaneurysms | centre | clear', 'report'), ('LESION: none', 'report')):
+        result, _ = run([sees, ''], DARK, present=(), absent=['lesion'])
+        assert (result['action'], result['verdicts']) == (action, {'lesion': 'absent'}), sees
+    result, _ = run(['LESION: haemorrhages | upper left | clear', ''], DARK, present=(), absent=['lesion'])
+    assert result['why'] == 'the model saw haemorrhages in the image, and the tool says absent'
+    assert 'MedGemma saw haemorrhages in the image, and the classifier says absent.' in result_card(result)
+    assert result['report']['assessment']['text'].startswith('The two do not fit: MedGemma saw haemorrhages, and the classifier says absent.') and result['report']['next_step']['text'] == 'A doctor reads this image.'
+    assert R.unexplained([dict(sign='scar', place='', clear=True)], {'a': 'absent', 'b': 'present'}) == [] == R.unexplained(None, {'a': 'absent'})
+
+
+def test_the_notes_are_read_whatever_their_spelling():
+    said, seen = R.notes('Based on the image:\n**LESION: Exudates** | Lower right. | Clear\nLESION: cotton wool spot | centre | possible\nLESION: cotton-wool spots | upper left | clear\n'
+                         'LESION: vein occlusion | left | clear\nLESION: atrophy | centre | possible', SIGNS)
+    assert said == 'Based on the image:'
+    assert seen == [dict(sign='hard exudates', place='lower right', clear=True), dict(sign='cotton-wool spots', place='centre, upper left', clear=True),
+                    dict(sign='vein occlusion', place='left', clear=True), dict(sign='scar or atrophy', place='centre', clear=False)]
+    assert R.notes('All well.\nLESION: none', SIGNS) == ('All well.', []) and R.notes('All well.', SIGNS) == ('All well.', None)
+    assert 'left no list' in R.again(None) and 'saw no lesion' in R.again([])
+
+
+def test_the_bars_of_its_notes_are_not_shown():
+    assert R.parts_of('FINDINGS: spot | centre | clear\nMEASURED: **0.9**, sure\nASSESSMENT: Both fit.') == dict(findings='spot, centre, clear', measured='0.9 , sure', assessment='Both fit.')
+
+
+@pytest.mark.parametrize('part, words, wrong', [
+    ('measured', 'The probability is 95 %, very sure.', 'the probability is missing'),                  # 95 is the level of the interval, not what was measured
+    ('measured', 'The probability is 0.902, and 12 of 100 such eyes are ill.', 'a number that was not measured: 12'),
+    ('measured', 'The probability is 93 %.', 'a number that was not measured: 93 %'),
+    ('measured', 'The probability is 91 %.', 'the probability is missing'),                  # the upper end of the interval
+    ('assessment', 'Cotton-wool spots support the result.', 'a lesion that was not noted: cotton-wool spots'),
+    ('assessment', 'The eye is healthy.', '"healthy"'),
+    ('assessment', 'The patient needs laser treatment.', '"laser"'),
+    ('findings', 'Hard exudates are clear around the macula.', 'left out: haemorrhages'),
+    ('findings', '', 'it is missing'),
+    ('findings', 'none', 'it is one word')])
+def test_a_part_that_says_what_nobody_saw_or_measured_is_written_by_the_program(part, words, wrong):
+    said = dict(findings='Hard exudates around the macula, a possible hemorrhage lower left.', measured='The probability is 0.902.', assessment='Both fit.', **{})
+    said[part] = words
+    result, _ = run([SEES, '\n'.join('%s: %s' % (k.upper(), v) for k, v in said.items())])
+    assert wrong in result['report'][part]['faults'] and result['report'][part]['by'] == 'program' and result['report'][part]['text'] != words
+    assert all(result['report'][other]['by'] == 'model' for other in R.PARTS if other != part), result['report']
+    assert 'Written by the program' in result_card(result)
+
+
+def test_a_number_that_means_nothing_is_not_called_sure():
+    # a picture of something else gets a number all the same: neither the model nor the program may make anything of it
+    tool, angles = brightness_tool(**EYE), np.radians([0, 1, 3, 6, 10, 15, 21, 28, 36])
+    tool.known = Known.learn(np.stack([np.cos(angles), np.sin(angles)], -1), refused=0.2)
+    for features, action, by in (([1.0, 0.0], 'report', 'model'), ([0.0, 1.0], 'refer', 'program')):
+        llm = Writer([SEES, WRITES], [call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
+        result = Agent(llm, [tool], report=True).run(dict(id='1', image=picture(BRIGHT), samples={'classify_lesion': [[0.892], [0.912]]}, features={'classify_lesion': features}))
+        assert (result['action'], [result['report'][part]['by'] for part in R.PARTS]) == (action, ['model', by, by])
+        assert result['findings'][0].get('unlike', False) == (by == 'program') == (R.UNKNOWN in text_of(llm.asked[-1][1]))
+    assert result['report']['measured']['text'].endswith('0.892 to 0.912. That number says nothing here: the image is unlike all those the classifier knows.')
+    assert result['report']['assessment']['text'].startswith('The classifier does not know images like this one, so its number neither supports nor contradicts what MedGemma saw.')
+    assert 'very sure' not in result_card(result) and 'certain enough' not in result_text(result)
+
+
+@pytest.mark.parametrize('words, by', [('which is very sure', 'program'), ('with a high degree of certainty', 'program'), ('which is reliable', 'program'), ('which is not certain enough', 'model'),
+                                       ("which isn't certain", 'model'), ('so the certainty is low', 'model'), ('which is uncertain', 'model')])
+def test_it_may_not_call_certain_what_the_limits_do_not(words, by):
+    # 0.502 with a narrow interval lies between the limits: the passes agree, and still it is no answer
+    said = 'FINDINGS: Hard exudates around the macula, a possible hemorrhage lower left.\nMEASURED: The probability is 0.502, %s.\nASSESSMENT: The two do not settle it.' % words
+    result, _ = run([SEES, said], 128, final='refer', present=())
+    assert (result['verdicts'], result['report']['measured']['by'], result['report']['assessment']['by']) == ({'lesion': 'refer'}, by, 'model'), result['report']
+    assert (by == 'model') == (result['report']['measured']['faults'] == []) and (by == 'model' or 'That is not certain enough for an answer.' in result['report']['measured']['text'])
+
+
+def test_a_classifier_without_limits_gets_a_report_that_says_so():
+    """as one's own classifier in the app, before `calibrate`: a doctor reads the image, and nobody calls the number certain"""
+    for validated in (True, False):
+        llm = Writer([SEES, WRITES], [call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
+        result = Agent(llm, [brightness_tool(limits=None, **EYE)], report=True, require_validated=validated).run(picture(BRIGHT), case_id='1')
+        measured = result['report']['measured']
+        assert result['action'] == ('refer' if validated else 'report') and result['verdicts'] == {'lesion': None}
+        assert measured['by'] == 'program' and measured['text'].endswith('The classifier has no limits yet, so nothing says whether that is certain enough.')
+    assert R.together([], result['findings'], {'lesion': None}) == 'The classifier does not settle the question.'
+
+
+def test_the_words_of_the_program_name_the_reader_and_the_classifier():
+    seen, one = [dict(sign='scar', place='centre', clear=True)], [dict(finding='a', verdict='present')]
+    assert R.noted([], 'MedGemma').startswith('MedGemma saw none') and R.noted(None).startswith('The model gave no readable list')
+    assert R.together(seen, one, {'a': 'present'}, (), 'MedGemma') == 'Both point the same way: MedGemma saw scar, and the classifier says present.'
+    assert R.together([], one, {'a': 'present'}, (), 'MedGemma') == 'The classifier says present, but MedGemma saw no sign of it. It may have overlooked them.'
+    assert R.together(seen, one, {'a': 'refer'}) == 'The classifier does not settle the question, and what the model saw does not settle it either.'
+    assert R.together([], one, {'a': 'absent'}, (), 'The stand-in for MedGemma').endswith('the classifier says absent, and the stand-in for MedGemma saw no sign that speaks against it.')
+
+
+def test_a_part_that_is_right_is_left_as_it_was_written():
+    for words in ('The probability is 90.2 % (variance 0.0002, 95 % interval 89.2 % to 91.1 %).', 'Probability 0.9, interval 0.89 to 0.91.', 'About 90 percent.'):
+        assert R.faults('measured', words, [], run([SEES, WRITES])[0]['findings'], SIGNS) == [], words
+    assert R.faults('assessment', 'There are no cotton-wool spots. The yellow hard exudates fit.', [dict(sign='hard exudates', place='', clear=True)], [], SIGNS) == []
+
+
+def test_the_page_shows_the_report_first_and_each_step_by_what_happens_in_it():
+    result, _ = run([SEES, WRITES])
+    card = result_card(result)
+    order = [card.index(words) for words in ('Reported: lesion', '>Report<', 'What MedGemma sees in the image', 'What the classifier measured', 'Both together', 'Next step',
+                                             'Variance 0.0002, 95 % interval 0.892 to 0.911')]
+    assert order == sorted(order) and 'No doctor has checked this report.' in card and 'Written by the program' not in card
+    assert 'MedGemma and the classifier agree, and the classifier is certain enough.' in card and 'The model: ' not in card
+    steps = conversation(result)
+    assert [s['does'] for s in steps if s['who'] == 'model'] == ['look', 'ask', 'decide', 'report'] and json.loads(json.dumps(steps)) == steps
+    talk = conversation_card(steps, called='MedGemma')
+    names = ['1. MedGemma looks at the image, before it knows any number', '2. MedGemma asks the classifier', '3. The classifier answers', '4. MedGemma weighs both and decides',
+             '5. MedGemma writes the report']
+    assert [talk.index(n) for n in names] == sorted(talk.index(n) for n in names) and 'turn' not in talk.split('</style>')[1].replace('mgt-turn', '')
+    assert 'What MedGemma sees in the image: Hard exudates are clear' in result_text(result)
+
+
+def test_the_waiting_page_says_where_it_is():
+    from medgemma_tools.phone import Cases
+    pages = []
+
+    class Watched(MockLLM):
+        def say(self, messages):
+            pages.append(cases.page(case_id)[0])
+            return MockLLM.say(self, messages)
+
+        def __call__(self, messages, tools):
+            pages.append(cases.page(case_id)[0])
+            return MockLLM.__call__(self, messages, tools)
+    cases = Cases(Agent(Watched(), [brightness_tool(**EYE)], report=True), 'key-of-the-tests')
+    case_id = cases.put_image(png(BRIGHT))
+    assert 'Step' not in cases.page(case_id)[0].split('</style>')[-1]            # it waits: nothing has begun
+    cases.read_next(wait=0)
+    who = 'The stand-in for MedGemma'
+    for page, words in zip(pages, ('Step 1 of 4: %s is looking at the image.' % who, 'Step 2 of 4: The classifier is reading the image.',
+                                   'Step 3 of 4: %s is weighing what it saw against the classifier.' % who, 'Step 4 of 4: %s is writing the report.' % who)):
+        assert words in page, words
+    assert len(pages) == 4 and '>Report<' in cases.page(case_id)[0] and stage([]).startswith('Step 1 of 4')
+
+
+def test_without_a_report_nothing_is_other_than_before():
+    tool = brightness_tool()
+    agent = Agent(MockLLM(), [tool])
+    result = agent.run(picture(BRIGHT), case_id='1')
+    assert 'seen' not in result and 'report' not in result and len(result['raw']) == 2 and agent.system == A.SYSTEM
+    assert set(tool.describe()) == {'name', 'description', 'findings', 'limits', 'by', 'show_limits', 'version'} and 'variance' not in result['tool_answers']['classify_lesion']['findings'][0]
+    names = {Agent(MockLLM(), [t], report=r).version() for t in (tool, brightness_tool(**EYE)) for r in (False, True)}
+    assert len(names) == 4                                                       # what the model is told and asked is part of the name
+    with pytest.raises(ValueError, match='has to look at the image'):
+        Agent(MockLLM(), [tool], report=True, see_image=False)
+    with pytest.raises(ValueError, match='no image'):
+        Agent(MockLLM(), [tool], report=True).run(dict(id='1', samples={'classify_lesion': [[0.9], [0.92]]}))
+    with pytest.raises(ValueError, match='mild: not among the signs: drusen'):
+        brightness_tool(signs=SIGNS, mild=['drusen'])
+
+
+def test_the_variance_is_that_of_the_numbers_the_model_is_told():
+    tool = ClassifierTool(lambda image: [[0.1], [0.2], [0.3]], 'c', 'd', ['lesion'], variance=True)
+    one = tool.run({'id': '1', 'image': 0})[0]['findings'][0]
+    assert (one['probability'], one['variance'], one['standard_deviation']) == (0.2, 0.01, 0.1)              # (0.01 + 0 + 0.01) / 2
+    limits = tool.set_limits(0.05, 0.9)
+    limits['findings']['lesion']['recalibration'] = [1.0, 1.0]                                                # every logit up by 1: 0.2320, 0.4046, 0.5381
+    p = [1 / (1 + (1 - q) / q * np.exp(-1)) for q in (0.1, 0.2, 0.3)]
+    assert tool.run({'id': '1', 'image': 0})[0]['findings'][0]['variance'] == float('%.2g' % np.var(p, ddof=1))
+    single = ClassifierTool(lambda image: [0.2], 'c', 'd', ['lesion'], variance=True)
+    assert 'variance' not in single.run({'id': '1', 'image': 0})[0]['findings'][0]
+    assert R.number(0.0000548) == '0.000055' and R.number(0.058) == '0.058'
+
+
+def test_a_turn_in_words_tells_the_server_so(monkeypatch):
+    from medgemma_tools import llm as L
+    bodies = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            pass
+
+        def read(self, *n):
+            return b'{"choices": [{"message": {"content": "LESION: none"}}]}'
+    monkeypatch.setattr(L, 'ask', lambda request, timeout: bodies.append(json.loads(request.data)) or Answer())
+    server = OpenAIServer('http://localhost:8080/v1', 'google/medgemma-2-E4B-it')
+    assert server.say([{'role': 'user', 'content': 'x'}])['content'] == 'LESION: none' and server.called == 'MedGemma' and OpenAIServer('http://a/v1', 'qwen').called == 'The model'
+    server([{'role': 'user', 'content': 'x'}], [A.DECISION])
+    assert 'tools' not in bodies[0] and bodies[0]['chat_template_kwargs'] == {'enable_thinking': False} and bodies[0]['reasoning_budget_tokens'] == 0 and bodies[0]['max_tokens'] == L.SAID
+    assert bodies[1]['tools'] == [A.DECISION] and 'chat_template_kwargs' not in bodies[1] and bodies[1]['max_tokens'] == 1024
+
+
+def test_the_page_writes_reports_unless_it_is_told_not_to(tmp_path, monkeypatch):
+    from medgemma_tools import cli
+    (tmp_path / 'bright_for_reports.py').write_text('def load():\n    return lambda image: [[0.9], [0.92]]\n', encoding='utf-8')
+    (tmp_path / 'card.yaml').write_text('name: classify_lesion\ndescription: Reads one photograph.\nlabels: [lesion]\nloader: bright_for_reports:load\nvariance: true\n'
+                                        'signs: {drusen: dull yellow spots, scar: pale}\nquestions: ["Where is the disc?"]\nmild: [drusen]\n', encoding='utf-8')
+    made = []
+    monkeypatch.setattr('medgemma_tools.phone.serve', lambda agent, *a, **k: made.append(agent))
+    monkeypatch.setattr('medgemma_tools.phone.check', lambda *a: None)
+    with pytest.warns(UserWarning, match='no limits'):
+        for more in ([], ['--no-report'], ['--blind']):
+            cli.main(['phone', '--tool', str(tmp_path / 'card.yaml'), '--llm', 'mock'] + more)
+    assert [a.report for a in made] == [True, False, False]
+    assert (made[0].signs, made[0].questions, made[0].mild) == ({'drusen': 'dull yellow spots', 'scar': 'pale'}, ['Where is the disc?'], {'drusen'}) and made[0].tools[0].variance
+    with pytest.raises(SystemExit, match='--blind keeps it from it'):
+        cli.main(['phone', '--tool', str(tmp_path / 'card.yaml'), '--llm', 'mock', '--blind', '--report'])

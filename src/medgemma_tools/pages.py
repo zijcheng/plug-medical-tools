@@ -15,6 +15,7 @@ from .tool import upright
 MAX_BYTES = 20 << 20                                 # an upload larger than this is refused
 TOO_LARGE = 'The image is larger than %d MB.' % (MAX_BYTES >> 20)
 FORMATS = ('JPEG', 'PNG', 'WEBP', 'TIFF', 'BMP')     # Pillow knows many more, and for some of them it starts other programs on what a stranger sent
+FILES = ('.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp')
 
 PAGE_STYLE = """
 html { color-scheme: light dark; }
@@ -25,9 +26,17 @@ main { max-width: 27.5rem; margin: 0 auto; }
   color: var(--mgt-bg); font: inherit; font-weight: 600; cursor: pointer; }
 .mgt-card .mgt-button:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
 .mgt-card .mgt-said { margin-top: 0.5rem; min-height: 1.125rem; }
+.mgt-tries { display: flex; gap: 0.75rem; margin-top: 0.5rem; }
+.mgt-tries button { flex: 1; min-width: 0; padding: 0.5rem 0.25rem; border: 1px solid var(--mgt-separator); border-radius: 10px; background: none;
+  color: var(--mgt-label); font: inherit; font-size: 0.8125rem; line-height: 1.125rem; cursor: pointer; }
+.mgt-tries button:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
+.mgt-tries img { display: block; width: 4rem; height: 4rem; margin: 0 auto 0.375rem; border-radius: 6px; object-fit: cover; image-rendering: pixelated; }
+.mgt-press { padding: 0; border: 0; background: none; color: LinkText; font: inherit; text-decoration: underline; cursor: pointer; }
 .mgt-next { display: block; padding: 0.75rem; text-align: center; color: LinkText; font: 1.0625rem/1.375rem -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
 """
-PAGE = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">%s'
+# notranslate: a browser that translates a page sends its text to its maker, and here that is a report on a patient
+PAGE = ('<!doctype html><html lang="en" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">%s'
         '<title>%s</title><style>%s</style></head><body><main>%s</main></body></html>')
 
 # The button that sends an image to the address of the page it stands on. The answer names the page to go to (Location), or this one is drawn anew.
@@ -49,7 +58,23 @@ file.onchange = async () => {
   } catch (why) { said.textContent = typeof why === 'string' && why || 'The image could not be sent. Try again.'; }
   file.value = '';                                   // or the same image, chosen again, would be no change and would not be sent
 };
+document.ondragover = drag => drag.preventDefault();  // on a laptop the image can also be dropped on the page
+document.ondrop = drag => { drag.preventDefault(); file.files = drag.dataTransfer.files; file.onchange(); };
 </script>""".replace('MAX_BYTES', str(MAX_BYTES)).replace('TOO_LARGE', TOO_LARGE)
+
+# Pictures to try. A button asks the server to read a picture it has; nothing is sent but the press
+TRY = '<div class="mgt-finding"><div class="mgt-note">No image at hand? Try one of these:</div><div class="mgt-tries">%s</div></div>'
+
+# What a button with data-go does: the server does what stands there, and says where to go or what to say. It stands behind PICK
+PRESS = """<script>
+for (const button of document.querySelectorAll('[data-go]')) button.onclick = async () => {
+  said.textContent = 'One moment ...';
+  try {
+    const answer = await fetch(button.dataset.go, {method: 'PUT'}), there = answer.headers.get('Location');
+    if (there) location.assign(there); else said.textContent = await answer.text();
+  } catch (no_connection) { said.textContent = 'There is no answer. Is the program still running?'; }
+};
+</script>"""
 
 # The page of a case that is being read asks for itself again. By the tag alone a browser would stay on the error page of a tunnel that was away for a moment.
 AGAIN = """<noscript><meta http-equiv="refresh" content="SECONDS"></noscript><script>
@@ -93,11 +118,18 @@ def page(title, body, refresh=None):
     return PAGE % (AGAIN.replace('SECONDS', str(refresh)) if refresh else '', html.escape(title), STYLE + PAGE_STYLE, body)
 
 
-def notice(headline, text, case='', thumb=None, more=''):
-    """A card that says where a case stands, in the look of the result card. headline, text and case are written as
-    text; thumb: the small copy of the image, or None; more: HTML to follow, e.g. PICK % 'Choose the image'."""
+def offered(examples):
+    """HTML for `more` of a notice, under PICK: [(name, small copy, the address of its button)] as pictures to press; '' without any"""
+    e = html.escape
+    return TRY % ''.join('<button type="button" data-go="%s"><img src="%s" alt="">%s</button>' % (e(go, quote=True), e(thumb, quote=True), e(name))
+                         for name, thumb, go in examples) if examples else ''
+
+
+def notice(headline, text, case='', thumb=None, more='', foot=()):
+    """A card that says where a case stands, in the look of the result card. headline, text and case are written as text;
+    thumb: the small copy of the image, or None; more: HTML to follow, e.g. PICK % 'Choose the image'; foot: lines of HTML at its end."""
     e = html.escape
     return ('<div class="mgt-card" role="group" aria-label="%s"><div class="mgt-head">%s<div><div class="mgt-case">%s</div>'
             '<div class="mgt-status"><span>%s</span></div><div class="mgt-why">%s</div></div></div>%s'
-            '<div class="mgt-foot"><p>Research software. Not a medical device.</p></div></div>') % (
-        e(headline, quote=True), thumbnail(thumb) if thumb is not None else '', e(case), e(headline), e(text), more)
+            '<div class="mgt-foot">%s<p>Research software. Not a medical device, and not for a diagnosis.</p></div></div>') % (
+        e(headline, quote=True), thumbnail(thumb) if thumb is not None else '', e(case), e(headline), e(text), more, ''.join('<p>%s</p>' % line for line in foot))

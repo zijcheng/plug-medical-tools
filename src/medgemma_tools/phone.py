@@ -39,9 +39,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from .agent import eight_bits
-from .display import conversation, conversation_card, result_card, small_copy
+from .display import as_data, conversation, conversation_card, result_card, small_copy, stage
 from .llm import THIS_MACHINE
-from .pages import HEADERS, MAX_BYTES, PICK, TOO_LARGE, check_key, notice, open_image, page
+from .pages import HEADERS, MAX_BYTES, PICK, PRESS, TOO_LARGE, check_key, notice, offered, open_image, page
 from .tunnel import Tunnel
 
 LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789'                  # for a key that is typed: none of 0 o 1 l i
@@ -69,15 +69,22 @@ class Cases:
     key         the first part of every address of the page
     through     online: who stands between the phone and this machine, as the page names them; the key is then a long one
     keep        seconds a case is kept from its beginning; max_cases: how many at once (the oldest go first)
+    examples    [(name, the bytes of an image)]: pictures the page offers to whoever has none at hand
+    foot        lines of HTML for the end of the page an image is put on; a <button data-go="..."> in them presses one of `also`
     clock       the time of day: time.monotonic stands still while a Mac sleeps, and a case would outlive its hour by the night"""
 
-    def __init__(self, agent, key, through=None, keep=3600, max_cases=100, clock=time.time):
+    def __init__(self, agent, key, through=None, keep=3600, max_cases=100, clock=time.time, examples=(), foot=()):
         other = [t.name for t in agent.tools if getattr(t, 'input', 'image') != 'image']
         if other:
             raise ValueError('a case of this page is an image; these tools read another field of the case: %s' % ', '.join(other))
         self.agent, self.key, self.keep, self.max_cases, self.clock = agent, check_key(key, 16 if through else 8), keep, max_cases, clock
         self.cases, self.waiting, self.lock, self.opening, self.way = {}, queue.Queue(), threading.Lock(), threading.Lock(), way_of(agent, through, keep)
-        self.what = ', '.join(sorted({t.modality for t in agent.tools}))
+        self.what, self.called = ', '.join(sorted({t.modality for t in agent.tools})), getattr(agent.llm, 'called', 'The model')
+        self.foot, self.starting = list(foot), None                              # starting: said on the page of a case for as long as the model is not there yet
+        self.also = {}                                                           # {name: function}: the further buttons, PUT /<key>/<name>. It returns (what to say, the page to go to or None)
+        self.examples = [(name, as_data(open_image(data)), 'example/%d' % n) for n, (name, data) in enumerate(examples)]
+        for (_, data), (_, _, button) in zip(examples, self.examples):
+            self.also[button] = lambda data=data: ('The image is here.', '/%s/case/%s' % (self.key, self.put_image(data)))
 
     def forget(self):
         """cases older than `keep` go, and the oldest of more than `max_cases`"""
@@ -147,22 +154,25 @@ class Cases:
         with self.lock:
             self.forget()
             if case_id is None:
-                return page('Put the image here', notice('Put the image here', 'One %s. %s' % (self.what, self.way), more=PICK % 'Choose the image')), True
+                return page('Put the image here', notice('Put the image here', 'One %s. %s' % (self.what, self.way), more=PICK % 'Choose the image'
+                                                         + offered([(name, thumb, home + button) for name, thumb, button in self.examples]), foot=self.foot)
+                            + (PRESS if self.also else '')), True
             case = self.cases.get(case_id)
             another = '<a class="mgt-next" href="%s">Read another image</a>' % home
             if case is None:
                 return page('No such case', notice('No such case', 'A case is kept for %d minutes.' % round(self.keep / 60)) + another), False
             label = 'Case %s' % case['id']
             if case['result'] is not None:
-                return page(label, result_card(case['result'], image=case['thumb']) + conversation_card(case['said']) + another), True
+                return page(label, result_card(case['result'], image=case['thumb']) + conversation_card(case['said'], called=self.called) + another), True
             if case['error'] is not None:
                 return page(label, notice('The image could not be read', case['error'], label, case['thumb']) + another), True
             before = sum(1 for c in self.cases.values() if c['image'] is not None and c['began'] <= case['began']) - 1
-            text = 'The model is at work on this image. ' if before <= 0 else '%d image%s before this one. ' % (before, '' if before == 1 else 's')
+            text = self.starting if self.starting else '%d image%s before this one. ' % (before, '' if before == 1 else 's') if before > 0 else (
+                stage(case['said'] or [], self.called) + ' ' if self.agent.report and case['started'] is not None else 'The model is at work on this image. ')
             if case['started'] is not None:                                      # a turn can take a minute: a page that does not move looks stuck
                 text += '%d s so far. ' % (self.clock() - case['started'])
             return page(label, notice('Reading the image', text + 'This page shows the result when it is there.', label, case['thumb'])
-                        + (conversation_card(case['said']) if case['said'] else ''), refresh=3), True
+                        + (conversation_card(case['said'], called=self.called) if case['said'] else ''), refresh=3), True
 
 
 # ------------------------------------------------------------------------------------- the web
@@ -200,6 +210,10 @@ def handler(cases):
             self.answer(200 if found else 404, text, 'text/html')
 
         def do_PUT(self):
+            button = cases.also.get(self.where()[len(home) + 1:]) if self.where().startswith(home + '/') else None
+            if button is not None:                                               # it brings no image
+                text, there = button()
+                return self.answer(201 if there else 200, text, **({'Location': there} if there else {}))
             if self.where() != home + '/':
                 return self.answer(404, 'Not found.')
             size = self.headers.get('Content-Length', '')

@@ -52,6 +52,8 @@ data/
 *.WEBP
 *.HEIC
 *.CSV
+# ... but for the picture of the app in the README, which shows no patient
+!/docs/app.png
 
 # Limits belong to one version of one network on one set of validation cases: made by `medgemma-tools calibrate`, not shipped
 *.limits.json

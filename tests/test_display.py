@@ -69,7 +69,7 @@ def test_the_card_says_what_the_agent_decided():
     assert page.words == ['Case c-1', 'Reported: lesion', 'Model and rule agree (limits set by hand, not validated).',
                           'lesion', 'Present', '0.940', '95 % interval 0.902 to 0.978',
                           'Limits set by hand, not validated: absent if the interval stays at or below 0.200, present at or above 0.800.',
-                          'The model: Probabilities: lesion 0.940.', 'Research software. Not a medical device.']
+                          'The model: Probabilities: lesion 0.940.', 'Research software. Not a medical device, and not for a diagnosis.']
     # the scale from 0 to 1: the rule decides by itself up to 0.2 and from 0.8; the interval from 0.902, 0.076 wide; the probability at 0.94
     assert [z['style'] for z in page.of('mgt-zone')] == ['left: 0; width: 20.0%'] and [z['style'] for z in page.of('mgt-zone mgt-right')] == ['left: 80.0%; right: 0']
     assert [b['style'] for b in page.of('mgt-band')] == ['left: 90.2%; width: 7.6%'] and [d['style'] for d in page.of('mgt-dot')] == ['left: 94.0%']
@@ -102,7 +102,7 @@ def test_without_limits_and_without_an_interval_the_card_says_so():
     page = Page(result_card(result))
     assert page.words == ['Case c-4', 'Reported: nodule', "The model's word alone, no limits to check it: nodule.", 'nodule', 'No limits', '0.810',
                           'One pass: no interval', 'No limits: nothing checks the model on this finding.', 'The model: Probabilities: nodule 0.810.',
-                          'Research software. Not a medical device.']
+                          'Research software. Not a medical device, and not for a diagnosis.']
     assert not page.of('mgt-zone') and not page.of('mgt-band') and [d['style'] for d in page.of('mgt-dot')] == ['left: 81.0%']
     # a side that is closed is named as closed
     one = dict(result['findings'][0], limits=[None, 0.9], by='probability', validated=True)
@@ -115,10 +115,10 @@ def test_the_conversation_in_order_and_as_text():
     steps = conversation(result)
     assert [s['who'] for s in steps] == ['instructions', 'agent', 'model', 'tool', 'model', 'tool']
     assert steps[0]['text'].startswith('You coordinate the reading of medical images.') and steps[1]['text'] == 'Case c-1: one image. Examine it and hand in your decision.'
-    assert steps[2] == dict(who='model', turn=1, reasoning='I examine the case with find_lesion first.', text='', calls=[dict(name='find_lesion', arguments={'case_id': 'c-1'})],
+    assert steps[2] == dict(who='model', turn=1, does='ask', reasoning='I examine the case with find_lesion first.', text='', calls=[dict(name='find_lesion', arguments={'case_id': 'c-1'})],
                             raw='<|channel>thought\nI examine the case with find_lesion first.\n<channel|><|tool_call>call:find_lesion{case_id:<|"|>c-1<|"|>}<tool_call|><|tool_response>')
     assert steps[3] == dict(who='tool', name='find_lesion', answer=result['tool_answers']['find_lesion']) and steps[3]['answer']['findings'][0]['interval_95'] == [0.862, 0.938]
-    assert (steps[4]['turn'], steps[4]['reasoning'], steps[4]['calls'][0]['name']) == (2, 'Every tool has answered. I decide.', 'submit_decision')
+    assert (steps[4]['turn'], steps[4]['does'], steps[4]['reasoning'], steps[4]['calls'][0]['name']) == (2, 'decide', 'Every tool has answered. I decide.', 'submit_decision')
     assert steps[4]['calls'][0]['arguments']['reason'] == 'Probabilities: lesion 0.900.' and steps[4]['raw'] == result['raw'][1] != result['raw'][0]
     assert steps[5] == dict(who='tool', name='submit_decision', answer={'status': 'received'})
 
@@ -137,17 +137,20 @@ def test_the_card_of_the_conversation_says_all_of_it():
     card = conversation_card(conversation(result_of(0.9)))
     page = Page(card)
     assert page.balanced and {tag for tag, _ in page.elements} == {'style', 'div', 'details', 'summary'} | {'span'}
-    names = [w for w in page.words if w in ('Asked', 'The model, turn 1', 'The model, turn 2', 'find_lesion answered', 'submit_decision answered')]
-    assert names == ['Asked', 'The model, turn 1', 'find_lesion answered', 'The model, turn 2', 'submit_decision answered']
+    names = [w for w in page.words if re.match(r'\d\. ', w)]                                 # what happens, in words for whoever does not know the package
+    assert names == ['1. The model asks the classifier', '2. The classifier answers', '3. The model weighs both and decides']
     at = page.words.index
-    assert page.words[at('Reasoning') + 1] == 'I examine the case with find_lesion first.' and page.words[at('Calls find_lesion') + 1] == '{\n "case_id": "c-1"\n}'
-    assert page.words[at('The instructions to the model') + 1].startswith('You coordinate the reading of medical images.')
-    assert '"interval_95": [\n    0.862,\n    0.938\n   ]' in page.words[at('find_lesion answered') + 2]             # the answer of the tool, whole
-    assert '"reason": "Probabilities: lesion 0.900."' in page.words[at('Calls submit_decision') + 1]
+    assert at(names[0]) < at('Its reasoning') < at('The instructions') < at('What it was asked') < at('Word for word') < at(names[1])
+    assert page.words[at('Its reasoning') + 1] == 'I examine the case with find_lesion first.'
+    assert page.words[at('The instructions') + 1].startswith('You coordinate the reading of medical images.')
+    assert page.words[at(names[1]) + 1] == 'lesion: probability 0.900, 95 % interval 0.862 to 0.938'                # the numbers of the tool, to be read at once ...
+    assert '"interval_95": [\n    0.862,\n    0.938\n   ]' in page.words[at('The answer of find_lesion in full') + 1]        # ... and its answer, whole
+    assert page.words[at(names[2]) + 1] == 'Certain enough. Probabilities: lesion 0.900.'
+    assert '1. MedGemma asks the classifier' in Page(conversation_card(conversation(result_of(0.9)), called='MedGemma')).words
     raw = [page.words[i + 1] for i, w in enumerate(page.words) if w == 'Word for word']
     assert len(raw) == 2 and raw[0].startswith('<|channel>thought\nI examine') and raw[1].startswith('<|channel>thought\nEvery tool has answered.')
-    assert '<div class="mgt-card" role="group" aria-label="What the model wrote" data-theme="dark">' in conversation_card([], theme='dark')
-    assert '<div class="mgt-card" role="group" aria-label="What the model wrote">' in card
+    assert '<div class="mgt-card" role="group" aria-label="How this came about" data-theme="dark">' in conversation_card([], theme='dark')
+    assert '<div class="mgt-card" role="group" aria-label="How this came about">' in card
     with pytest.raises(ValueError, match="theme: 'auto', 'light' or 'dark'"):
         conversation_card([], theme='blue')
 
@@ -158,8 +161,8 @@ def test_a_turn_without_a_call_and_a_turn_without_anything():
     assert [s['who'] for s in steps] == ['instructions', 'agent', 'model', 'agent', 'model', 'agent', 'model', 'agent']     # after each: the agent asks for a call
     assert [(s['text'], s['calls'], s['raw']) for s in steps if s['who'] == 'model'] == [('I am not sure what to do.', [], ''), ('', [], ''), ('hm', [], '')]
     words = Page(conversation_card(steps)).words
-    assert words[words.index('The model, turn 1') + 1:][:2] == ['Text', 'I am not sure what to do.'] and words[words.index('The model, turn 2') + 1] == 'No text and no call.'
-    assert 'Word for word' not in words and words.count('Asked') == 4                       # no words of its own from this model; the question and three reminders
+    assert words[words.index('1. The model writes') + 1] == 'I am not sure what to do.' and words[words.index('2. The model writes') + 1] == 'No text and no call.'
+    assert 'Word for word' not in words and words.count('What it was asked') == 4           # no words of its own from this model; the question and three reminders
 
 
 def test_reasoning_that_is_not_handed_back_still_stands_in_the_words_of_the_turn():
@@ -186,7 +189,7 @@ def test_names_and_the_models_words_are_written_as_text_never_as_markup():
     card = conversation_card(steps)
     page = Page(card)
     assert page.balanced and {tag for tag, _ in page.elements} == {'style', 'div', 'span', 'details', 'summary'}
-    assert page.words.count(attack) == 5 and 'Calls ' + attack in page.words and attack + ' answered' in page.words       # read back as the text it is
+    assert page.words.count(attack) == 5 and 'The answer of %s in full' % attack in page.words       # read back as the text it is
     assert '<script' not in card and '<img' not in card and not any(name.startswith('on') or name in ('href', 'src') for _, attrs in page.elements for name in attrs)
 
 

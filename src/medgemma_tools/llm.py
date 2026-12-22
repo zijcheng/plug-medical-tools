@@ -5,6 +5,9 @@
     OpenAIServer(url, model)  any server with the OpenAI chat interface (vLLM, llama.cpp, Ollama)
     MockLLM()                 no model at all: calls every tool and decides as the tools say. For trying the pipeline on a CPU.
     ScriptedLLM(answers)      says what it is told to: for tests
+Those that can also write a turn in words alone, without a call and without reasoning before it, have a method for it
+    llm.say(messages)         what a report needs (report.py); a plain function is asked with an empty list of tools
+and those that have a name a reader knows it by have it in `called`.
 
 Messages are in the OpenAI form, except that the arguments of a call are objects and an image is
 {'type': 'image', 'image': PIL image}. Patients' images stay on the machine the model runs on: MedGemma loads the
@@ -22,6 +25,7 @@ from urllib.parse import urlsplit
 from .tool import UNLIKE
 
 QUOTE = '<|"|>'
+SAID = 500                      # tokens a turn in words alone may take: a loop ends here, and what it says fits
 
 
 # ------------------------------------------------------------------------------------- the call syntax of Gemma 4 / MedGemma 2
@@ -118,6 +122,7 @@ class MedGemma:
     dtype             the number format of the weights; default: what is safe on the device (devices.pick_dtype)
     local_files_only  True: nothing is fetched from the Hub (the model must have been downloaded before)
     weights           False: the processor only (for tests of the prompt)"""
+    called = 'MedGemma'
 
     def __init__(self, model='google/medgemma-2-E4B-it', image_tokens=1120, max_new_tokens=1024, sample=False, run=0, thinking=False,
                  device=None, dtype=None, local_files_only=False, weights=True):
@@ -150,11 +155,14 @@ class MedGemma:
         return self.processor.apply_chat_template(messages, tools=tools, tokenize=True, return_dict=True, return_tensors='pt', add_generation_prompt=True,
                                                   enable_thinking=self.thinking, processor_kwargs={'images_kwargs': {'max_soft_tokens': self.image_tokens}})
 
-    def __call__(self, messages, tools):
+    def __call__(self, messages, tools, max_new_tokens=None):
         inputs = self.prepare(messages, tools).to(self.model.device)
         with self.torch.no_grad():
-            out = self.model.generate(**inputs, max_new_tokens=self.max_new_tokens, **(SAMPLING if self.sample else dict(do_sample=False)))
+            out = self.model.generate(**inputs, max_new_tokens=max_new_tokens or self.max_new_tokens, **(SAMPLING if self.sample else dict(do_sample=False)))
         return parse_output(self.processor.decode(out[0][inputs['input_ids'].shape[1]:], skip_special_tokens=False))
+
+    def say(self, messages):
+        return self(messages, None, SAID)
 
 
 # ------------------------------------------------------------------------------------- a server
@@ -171,14 +179,18 @@ def ask(request, timeout):
 class OpenAIServer:
     """A server with the OpenAI chat interface: llama.cpp's llama-server (the README has the command), or vLLM started with
     --enable-auto-tool-choice --tool-call-parser gemma4. url: up to and including /v1. Run with llama.cpp 1.2.0 and MedGemma 2;
-    not yet with vLLM."""
+    not yet with vLLM.
 
-    def __init__(self, url, model, max_new_tokens=1024):
-        self.address, self.model, self.max_new_tokens = url.rstrip('/'), model, max_new_tokens
+    thinking    the chat template's switch for extended reasoning: True, False, or None: as the server was started. It stands at the
+                beginning of the prompt. `say` always switches it off: a turn in words is to be the words that were asked for"""
+
+    def __init__(self, url, model, max_new_tokens=1024, thinking=None):
+        self.address, self.model, self.max_new_tokens, self.thinking = url.rstrip('/'), model, max_new_tokens, thinking
         self.url = self.address + '/chat/completions'
+        self.called = 'MedGemma' if 'medgemma' in model.lower() else 'The model'
 
     def describe(self):
-        return dict(server=self.model, max_new_tokens=self.max_new_tokens)
+        return dict(server=self.model, max_new_tokens=self.max_new_tokens, **({} if self.thinking is None else dict(thinking=self.thinking)))
 
     def there(self):
         """OSError if nothing answers at the address; whatever answers will do"""
@@ -208,8 +220,14 @@ class OpenAIServer:
         image.save(buffer, 'PNG')
         return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
 
-    def __call__(self, messages, tools):
-        body = dict(model=self.model, messages=[self.convert(m) for m in messages], tools=tools, temperature=0, max_tokens=self.max_new_tokens)
+    def say(self, messages):
+        # both: llama.cpp 1.2.0 with MedGemma 2 reasoned on with the first alone. The second is a name of llama.cpp; vLLM does without
+        return self(messages, None, max_tokens=SAID, chat_template_kwargs=dict(enable_thinking=False), reasoning_budget_tokens=0)
+
+    def __call__(self, messages, tools, **more):
+        body = dict(model=self.model, messages=[self.convert(m) for m in messages], temperature=0, max_tokens=self.max_new_tokens,
+                    **(dict(tools=tools) if tools else {}), **({} if self.thinking is None else dict(chat_template_kwargs=dict(enable_thinking=self.thinking))))
+        body.update(more)
         request = urllib.request.Request(self.url, json.dumps(body).encode(), {'Content-Type': 'application/json'})
         try:
             with ask(request, timeout=600) as answer:
@@ -255,10 +273,12 @@ class MockLLM:
     call syntax, so the parser, the agent and the guard run exactly as they do with the real model. It looks at no image.
 
         MockLLM()                                     an obedient model
-        MockLLM(decide=lambda answers: {...})         any other: e.g. one that reports everything as absent, to watch the guard"""
+        MockLLM(decide=lambda answers: {...})         any other: e.g. one that reports everything as absent, to watch the guard
+        MockLLM(sees='LESION: scar | centre | clear') what it says it saw in the image, for an agent that writes reports"""
+    called = 'The stand-in for MedGemma'
 
-    def __init__(self, decide=follow_the_tools):
-        self.decide = decide
+    def __init__(self, decide=follow_the_tools, sees='This stand-in looks at no image.\nLESION: none'):
+        self.decide, self.sees = decide, sees
 
     def describe(self):
         return dict(mock=getattr(self.decide, '__name__', 'decide'))
@@ -278,6 +298,11 @@ class MockLLM:
         else:
             raw = '<|channel>thought\nEvery tool has answered. I decide.\n<channel|>' + format_call('submit_decision', self.decide(answers))
         return parse_output(raw + '<|tool_response>')
+
+    def say(self, messages):
+        """what it `sees`, and at the end a report in the form that is asked for, which leaves the words to the program"""
+        first = not any(m['role'] == 'assistant' for m in messages)
+        return parse_output(self.sees if first else 'FINDINGS:\nMEASURED:\nASSESSMENT:')
 
 
 class ScriptedLLM:

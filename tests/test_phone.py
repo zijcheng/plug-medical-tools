@@ -25,7 +25,7 @@ from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, png
 from medgemma_tools import Agent, ClassifierTool, MockLLM
 from medgemma_tools import phone as P
 from medgemma_tools.llm import OpenAIServer, ScriptedLLM
-from medgemma_tools.pages import AGAIN, PICK, open_image
+from medgemma_tools.pages import AGAIN, PICK, PRESS, open_image
 from medgemma_tools.tunnel import Tunnel
 from test_tunnel import ADDRESS, NAMED, REGISTERED, STAY, stand_in
 
@@ -61,17 +61,17 @@ def test_an_image_from_the_phone_to_its_result_card():
 def test_what_the_model_wrote_stands_under_the_card():
     cases = cases_of()
     case_id = cases.put_image(png(BRIGHT))
-    assert 'What the model wrote' not in cases.page(case_id)[0] and cases.cases[case_id]['said'] is None      # nothing yet
+    assert 'How this came about' not in cases.page(case_id)[0] and cases.cases[case_id]['said'] is None      # nothing yet
     cases.read_next(wait=0)
     case, page = cases.cases[case_id], cases.page(case_id)[0]
     assert [s['who'] for s in case['said']] == ['instructions', 'agent', 'model', 'tool', 'model', 'tool']
     assert case['said'][1]['text'] == '[the image of the case]\nCase %s: one photograph of the skin. Examine it and hand in your decision.' % case_id
     assert case['said'][3]['answer'] == case['result']['tool_answers']['classify_lesion'] and case['said'][3]['answer']['findings'][0]['probability'] == 0.902
     assert json.loads(json.dumps(case['said'])) == case['said']             # text and numbers: the picture is not in it
-    assert page.index('Reported: lesion') < page.index('What the model wrote') < page.index('Read another image')
-    for words in ('The model, turn 1', 'I examine the case with classify_lesion first.', 'Calls classify_lesion', 'classify_lesion answered', '&quot;probability&quot;: 0.902',
-                  'The model, turn 2', 'Calls submit_decision', '&quot;reason&quot;: &quot;Probabilities: lesion 0.902.&quot;', 'Word for word',
-                  '&lt;|channel&gt;thought\nEvery tool has answered. I decide.', 'The instructions to the model'):
+    assert page.index('Reported: lesion') < page.index('How this came about') < page.index('Read another image')
+    for words in ('1. The stand-in for MedGemma asks the classifier', 'I examine the case with classify_lesion first.', '2. The classifier answers', 'lesion: probability 0.902, 95 % interval',
+                  '&quot;probability&quot;: 0.902', '3. The stand-in for MedGemma weighs both and decides', 'Certain enough. Probabilities: lesion 0.902.', 'Word for word',
+                  '&lt;|channel&gt;thought\nEvery tool has answered. I decide.', 'The instructions'):
         assert words in page, words
     assert page.count('data:image/png;base64,') == 1                        # the small copy on the result card, and no other picture
 
@@ -95,10 +95,10 @@ def test_the_page_shows_what_has_been_said_while_the_model_is_at_work():
     page = cases.page(case_id)[0]
     go.set()
     assert 'Reading the image' in page and 'The model is at work on this image. 42 s so far.' in page and 'http-equiv="refresh"' in page and 'Reported' not in page
-    assert 'The model, turn 1' in page and 'classify_lesion answered' in page and '&quot;probability&quot;: 0.902' in page and 'The model, turn 2' not in page
+    assert '1. The stand-in' in page and '2. The classifier answers' in page and '&quot;probability&quot;: 0.902' in page and 'weighs both' not in page
     reader.join(20)
     page = cases.page(case_id)[0]
-    assert 'Reported: lesion' in page and page.count('The model, turn 1') == 1 and 'The model, turn 2' in page and 'http-equiv="refresh"' not in page
+    assert 'Reported: lesion' in page and page.count('asks the classifier') == 1 and '3. The stand-in for MedGemma weighs both and decides' in page and 'http-equiv="refresh"' not in page
 
 
 def test_the_words_of_the_model_cannot_change_the_page():
@@ -108,7 +108,7 @@ def test_the_words_of_the_model_cannot_change_the_page():
     case_id = cases.put_image(png(BRIGHT))
     cases.read_next(wait=0)
     page = cases.page(case_id)[0]
-    assert 'Referred to a doctor' in page and 'The model, turn 1' in page and page.count('&lt;script&gt;alert(1)&lt;/script&gt;') == 4 and attack not in page
+    assert 'Referred to a doctor' in page and '1. The model asks the classifier' in page and page.count('&lt;script&gt;alert(1)&lt;/script&gt;') == 3 and attack not in page
 
 
 def test_the_outcomes_are_the_agents():
@@ -364,7 +364,7 @@ def test_online_from_the_tunnel_to_the_card_and_the_end_of_both(tmp_path, monkey
         if 'Reading the image' not in text:
             break
         threading.Event().wait(0.02)
-    assert 'Reported: lesion' in text and 'What the model wrote' in text
+    assert 'Reported: lesion' in text and 'How this came about' in text
     opened[0].process.kill()                                                 # the tunnel breaks: nobody can reach the page any more, so it ends and says so
     page.join(20)
     out = capsys.readouterr().out
@@ -434,7 +434,7 @@ def test_a_port_that_is_taken_is_said_in_words(monkeypatch):
 def test_only_a_missing_tunnel_is_said_without_a_trace(monkeypatch):
     from medgemma_tools import cli
 
-    def broken(a):
+    def broken(a, report=False):
         raise RuntimeError('size mismatch for head.weight')
     monkeypatch.setattr(cli, 'make_agent', broken)
     with pytest.raises(RuntimeError, match='size mismatch'):                 # not a SystemExit: where it came from is worth knowing
@@ -448,7 +448,7 @@ def test_what_the_command_line_is_told_reaches_the_page_and_its_agent(tmp_path, 
     (tmp_path / (module + '.py')).write_text('import numpy as np\n\n\ndef load():\n    return lambda image: [np.asarray(image).mean() / 255]\n', encoding='utf-8')
     (tmp_path / 'card.yaml').write_text('name: classify_lesion\ndescription: Reads one photograph.\nlabels: [lesion]\nloader: %s:load\n' % module, encoding='utf-8')
     served, make = [], cli.make_agent
-    monkeypatch.setattr(cli, 'make_agent', lambda a: served.append(make(a)) or served[-1])
+    monkeypatch.setattr(cli, 'make_agent', lambda a, report=False: served.append(make(a, report)) or served[-1])
     monkeypatch.setattr(ThreadingHTTPServer, 'serve_forever', lambda self: served.append(self.server_address) or (_ for _ in ()).throw(KeyboardInterrupt))
     for how in ([], ['--public-url', 'https://eyes.example.org', '--second-try', '--require-validated', '--blind']):
         cli.main(['phone', '--tool', str(tmp_path / 'card.yaml'), '--llm', 'mock', '--port', '0'] + how)
@@ -582,6 +582,38 @@ def test_the_button_says_what_went_wrong_and_takes_the_same_image_again(tmp_path
         ['This is no image.', '', 'sent photo.jpg'],
         [lost, '', 'sent photo.jpg'], [lost, '', 'sent photo.jpg'],          # not this page's words but those of the tunnel before it
         ['The image is larger than 20 MB.', '', '']]                         # said before it is sent for nothing
+
+
+PRESSES = """
+const said = {textContent: ''}, went = [], out = [];
+const button = {dataset: {go: '/key/update'}};
+let answer;
+globalThis.said = said;
+globalThis.document = {querySelectorAll: () => [button]};
+globalThis.location = {assign: where => went.push(where)};
+globalThis.fetch = async (where, how) => { went.push(how.method + ' ' + where); if (!answer) throw new TypeError('Load failed'); return answer; };
+SCRIPT
+(async () => {
+  for (const [there, words] of [['/key/case/1', 'The image is here.'], [null, 'This is the newest version.'], []]) {
+    answer = words && {headers: {get: () => there}, text: async () => words};
+    said.textContent = ''; went.length = 0;
+    await button.onclick();
+    out.push([said.textContent, went.join(', ')]);
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_a_button_goes_where_the_server_says_or_shows_what_it_says(tmp_path):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed: the script of the page is not run')
+    (tmp_path / 'page.js').write_text(PRESSES.replace('SCRIPT', PRESS.split('<script>')[1].split('</script>')[0]), encoding='utf-8')
+    done = subprocess.run([node, str(tmp_path / 'page.js')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [['One moment ...', 'PUT /key/update, /key/case/1'], ['This is the newest version.', 'PUT /key/update'],
+                                       ['There is no answer. Is the program still running?', 'PUT /key/update']]
 
 
 # ------------------------------------------------------------------ the page that waits, run as a browser would

@@ -177,7 +177,7 @@
       escape(look.words[f.verdict] || 'No limits') + '</div></div><div class="mgt-row"><div class="mgt-p">' + fixed(f.probability) +
       '</div><div class="mgt-note">' + escape(measured(f)) + '</div></div>' + track(f) + '<div class="mgt-note">' + escape(limitsNote(f)) + '</div></div>').join('');
     return '<style>' + look.style + '</style><div class="mgt-card" role="group" aria-label="' + escape(title + '. ' + headline(result)) + '">' + head + findings +
-      '<div class="mgt-foot"><p>Research software. Not a medical device.</p></div></div>';
+      '<div class="mgt-foot"><p>Research software. Not a medical device, and not for a diagnosis.</p></div></div>';
   }
 
   // ------------------------------------------------------------------ the checks of the app against the export

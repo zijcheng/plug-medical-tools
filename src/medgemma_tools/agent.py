@@ -12,6 +12,9 @@ new kinds of cases, not by the model.
 
 A tool without limits has no rule to check the model against. Its findings then go out on the model's word alone, the
 result says so ('validated': False), and Agent(..., require_validated=True) refers such cases instead.
+
+With Agent(..., report=True) the model looks at the image itself first, before any tool has spoken, and writes a report at the
+end, from what it saw and what the tools measured (report.py).
 """
 import hashlib
 import itertools
@@ -19,6 +22,7 @@ import json
 import os
 import warnings
 
+from . import report as R
 from .tool import UNLIKE, MedicalTool, upright
 
 # What the model is asked. "refer" is not among its words: asked whether to refer, a model referred every clearly ill
@@ -77,16 +81,19 @@ def fault(arguments, names):
     return '; '.join(said) or 'the lists hold the names of findings'
 
 
-def guard(decision, verdicts, validated=True, require_validated=False, strange=False):
+def guard(decision, verdicts, validated=True, require_validated=False, strange=False, unexplained=()):
     """(final action, findings present, why).
 
     decision    check_decision's, or None
     verdicts    {finding: 'absent' | 'present' | 'refer' | None} from the tools that were run; None: no limits for it
     validated   whether the limits behind the verdicts were set by `calibrate` (False: by hand)
     strange     a tool says that the case is unlike all it knows (known.py)
+    unexplained signs the model saw clearly before the tools spoke, although every tool says absent (report.py)
     A finding with a verdict goes out only as the rule has it; a finding without one goes out on the model's word."""
     if strange:                                                  # said first, whatever the model decided: it is what the doctor should know
         return 'refer', [], 'this case is unlike those the tool knows: the numbers say nothing about it'
+    if unexplained:                                              # also where the model gave in to the number: what it saw before it knew one still counts
+        return 'refer', [], 'the model saw %s in the image, and the tool says absent' % R.listed(list(unexplained))
     if decision is None:
         return 'refer', [], 'no valid decision from the model'
     if decision['action'] == 'refer':
@@ -142,13 +149,19 @@ class Agent:
     hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call
     second_try          True: a decision that is not well formed is handed back once, with what is wrong with it. False: it is
                         no decision, and the case is referred. The guard has the last word either way
-    system              the instructions"""
+    system              the instructions
+    report              True: the model first looks at the image itself, before any tool has spoken, and at the end writes a report
+                        from what it saw and what the tools measured (report.py). Two more turns for every case"""
 
     def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, second_try=False,
-                 system=SYSTEM):
+                 system=SYSTEM, report=False):
         self.llm, self.tools = llm, [tools] if isinstance(tools, MedicalTool) else list(tools)
         self.see_image, self.max_turns, self.require_validated, self.system = see_image, max_turns, require_validated, system
-        self.hand_back_reasoning, self.second_try = hand_back_reasoning, second_try
+        self.hand_back_reasoning, self.second_try, self.report = hand_back_reasoning, second_try, report
+        if report and not see_image:
+            raise ValueError('report: the model has to look at the image itself, and see_image=False keeps it from it')
+        if report and system is SYSTEM:
+            self.system = R.WEIGH
         self._count = itertools.count(1)
         if not self.tools or not all(isinstance(t, MedicalTool) for t in self.tools):
             raise ValueError('tools: one MedicalTool or a list of them')
@@ -159,6 +172,7 @@ class Agent:
             raise ValueError('two tools report a finding of the same name; a decision could not say which is meant: %s'
                              % ', '.join(sorted({f for f in findings if findings.count(f) > 1})))
         self.findings = findings
+        self.signs, self.questions, self.mild = R.to_look_for(self.tools)
         open_ = [t.name for t in self.tools if t.findings and getattr(t, 'limits', True) is None]
         if open_ and not require_validated:
             warnings.warn('no limits for %s: its findings go out on the word of the language model alone. For trying things out only; '
@@ -187,17 +201,39 @@ class Agent:
             findings            one entry per finding, in numbers: probability, interval, limits, the rule's verdict
             verdicts            the rule's verdict per finding, from the tools the model called
             tool_answers        what each tool told the model
-            messages, raw       the conversation, and the model's turns word for word"""
+            seen, report        with report=True: what the model noted before any tool had spoken, and the report (report.py);
+            called              and the name a reader knows the model by
+            messages, raw       the conversation, and the model's turns word for word. With report=True three parts in one list: the
+                                look, the tools and the decision, the report. The first and the last are one conversation, which
+                                knows of no tool until the report is asked for"""
         case = self.case(image, case_id, **fields)
         by_name = {t.name: t for t in self.tools}
         schemas = [t.schema() for t in self.tools] + [DECISION]
-        text = 'Case %s: one %s. Examine it and hand in your decision.' % (case['id'], ', '.join(sorted({t.modality for t in self.tools})))
+        modality = ', '.join(sorted({t.modality for t in self.tools}))
+        text = 'Case %s: one %s. Examine it and hand in your decision.' % (case['id'], modality)
         shown = self.see_image and case.get('image') is not None
+        if self.report and not shown:
+            raise ValueError('report: this case has no image the model could look at')
         content = [{'type': 'image', 'image': eight_bits(as_image(case['image'])).convert('RGB')}] if shown else []
-        messages = [{'role': 'system', 'content': self.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': text}]}]
-        verdicts, answers, decision, done, tried, raw = {}, {}, None, False, False, []
+        verdicts, answers, decision, done, tried, raw, seen, look = {}, {}, None, False, False, [], None, []
         if hasattr(self.llm, 'start_case'):
             self.llm.start_case(case['id'])
+
+        def say(asked, before=()):
+            """The model writes in words, in the conversation about the image alone (look): it is told of no tool there. before: what
+            was said since, for whoever shows the case"""
+            look.append({'role': 'user', 'content': asked})
+            answer = (getattr(self.llm, 'say', None) or (lambda messages: self.llm(messages, [])))(look)
+            raw.append(answer.get('raw', ''))
+            look.append({'role': 'assistant', 'content': answer['content'], 'reasoning': '', 'tool_calls': []})
+            if on_turn:
+                on_turn(look[:-2] + list(before) + look[-2:], raw)
+            return answer['content']
+        if self.report:
+            look.append({'role': 'system', 'content': R.SYSTEM})
+            seen = R.notes(say(content + [{'type': 'text', 'text': R.look(modality, self.signs, self.questions)}]), self.signs)[1]
+            text = 'Case %s: one %s. %s' % (case['id'], modality, R.again(seen))
+        messages = [{'role': 'system', 'content': self.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': text}]}]
         for turn in range(self.max_turns):
             answer = self.llm(messages, schemas)
             raw.append(answer.get('raw', ''))            # word for word: 'messages' keep only what the parser read
@@ -207,7 +243,7 @@ class Agent:
             messages.append({'role': 'assistant', 'content': answer['content'], 'reasoning': answer.get('reasoning', '') if self.hand_back_reasoning else '',
                              'tool_calls': [{'id': c['id'], 'type': 'function', 'function': {'name': c['name'], 'arguments': c['arguments']}} for c in calls]})
             if on_turn:
-                on_turn(messages, raw)
+                on_turn(look + messages, raw)
             if not calls:
                 messages.append({'role': 'user', 'content': [{'type': 'text', 'text': NO_CALL}]})
                 continue
@@ -218,7 +254,7 @@ class Agent:
                     decision = check_decision(c['arguments'], self.findings)
                     done, tried = decision is not None or tried or not self.second_try, True
                     reply = {'status': 'received'} if done else {'error': AGAIN % fault(c['arguments'], self.findings)}
-                elif c['name'] in by_name and isinstance(c['arguments'], dict) and str(c['arguments'].get('case_id')) == case['id']:
+                elif c['name'] in by_name and isinstance(c['arguments'], dict) and str(c['arguments'].get('case_id')) in (case['id'], 'Case ' + case['id']):       # as the question names it
                     if c['name'] not in answers:                # asked again, a tool gives its first answer again: a new draw of the weights could take a referral back
                         answers[c['name']], v = by_name[c['name']].run(case)
                         verdicts.update(v)
@@ -227,17 +263,24 @@ class Agent:
                     reply = {'error': 'no such tool or case; the case is %s, the tools are %s' % (case['id'], ', '.join(list(by_name) + ['submit_decision']))}
                 messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                 if on_turn:
-                    on_turn(messages, raw)
+                    on_turn(look + messages, raw)
                 if done:
                     break
             if done:
                 break
-        return dict(self.result(case['id'], decision, answers, verdicts), messages=messages, raw=raw)
+        result = self.result(case['id'], decision, answers, verdicts, seen)
+        if self.report:
+            result.update(seen=seen, called=getattr(self.llm, 'called', 'The model'))
+            result['report'] = R.checked(say([{'type': 'text', 'text': R.ask(result)}], messages), result, self.signs, self.mild)
+            messages = look[:-2] + messages + look[-2:]
+        return dict(result, messages=messages, raw=raw)
 
-    def result(self, case_id, decision, answers, verdicts):
+    def result(self, case_id, decision, answers, verdicts, seen=None):
         """What goes out, once the guard has had the last word. decision: check_decision's, or None; answers and verdicts:
-        of the tools that were called. Whoever asked the model (run above, or the MCP server) ends a case here."""
-        action, present, why = guard(decision, verdicts, self.validated, self.require_validated, any(UNLIKE in a for a in answers.values()))
+        of the tools that were called; seen: what the model noted before they spoke. Whoever asked the model (run above, or the
+        MCP server) ends a case here."""
+        action, present, why = guard(decision, verdicts, self.validated, self.require_validated, any(UNLIKE in a for a in answers.values()),
+                                     R.unexplained(seen, verdicts, self.mild))
         absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
         return dict(case_id=case_id, action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
                     model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers)
@@ -245,7 +288,8 @@ class Agent:
     def summary(self, answers, verdicts):
         """One entry per finding of the tools that answered, in numbers (what a table or a result card needs):
         finding, tool, probability, interval [low, high] or None, level (of the interval, in percent), verdict,
-        limits [absent up to, present from] or None, by ('interval' or 'probability'), validated."""
+        limits [absent up to, present from] or None, by ('interval' or 'probability'), validated; variance and deviation (its root)
+        where the tool tells them, and unlike=True where it says that the case is unlike those it knows: the numbers say nothing then."""
         out = []
         for tool in self.tools:
             for f in (answers.get(tool.name) or {}).get('findings', []):
@@ -254,14 +298,17 @@ class Agent:
                 key = next((k for k in f if k.startswith('interval_')), None)
                 out.append(dict(finding=f['finding'], tool=tool.name, probability=f['probability'], interval=f[key] if key else None,
                                 level=int(key.split('_')[1]) if key else None, verdict=verdicts.get(f['finding']),
-                                limits=list(how['limits'][by]) if how else None, by=by, validated=bool(how and tool.validated)))
+                                limits=list(how['limits'][by]) if how else None, by=by, validated=bool(how and tool.validated),
+                                **(dict(variance=f['variance'], deviation=f['standard_deviation']) if 'variance' in f else {}),
+                                **(dict(unlike=True) if UNLIKE in answers[tool.name] else {})))
         return out
 
     def version(self):
         """a short name of everything a decision depends on besides the case: instructions, tools, limits, model settings"""
         llm = self.llm.describe() if hasattr(self.llm, 'describe') else type(self.llm).__name__
         what = [self.system, DECISION, NO_CALL, self.see_image, self.require_validated, self.max_turns, self.hand_back_reasoning,
-                [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without it the name stays what it was
+                [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without them the name stays what it was
+        what += [R.SYSTEM, R.LOOK, R.REPORT, R.again([]), R.again(None)] if self.report else []
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):

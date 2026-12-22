@@ -10,7 +10,8 @@ For ONE yes/no finding, with p the mean of the samples:
     low, high            the central `level` interval of the samples
     model_uncertainty    H(p) - mean of H(sample), in bits: the part of the entropy that comes from not knowing the
                          weights (the mutual information between the finding and the weights)
-Only the last two need a Bayesian network.
+    variance             of the samples around their mean: how far the passes scatter
+Only the last three need a Bayesian network.
 """
 import numpy as np
 
@@ -19,6 +20,12 @@ def entropy(p):
     """H(p) in bits of a yes/no finding"""
     p = np.clip(np.asarray(p, dtype=np.float64), 1e-12, 1 - 1e-12)
     return -(p * np.log2(p) + (1 - p) * np.log2(1 - p))
+
+
+def variance(samples):
+    """the variance of the S samples [S, ...] (divided by S - 1); None for S = 1"""
+    s = np.asarray(samples, dtype=np.float64)
+    return s.var(0, ddof=1) if len(s) > 1 else None
 
 
 def summarise(samples, level=0.95):

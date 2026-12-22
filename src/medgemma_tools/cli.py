@@ -9,6 +9,7 @@
     medgemma-tools phone --tool card.yaml                              a page for a phone in the same network: the agent reads on this machine (phone.py)
     medgemma-tools serve --tool card.yaml --public-url https://...     the tools as an MCP server, for Claude to call (mcp_server.py)
     medgemma-tools offline card.yaml --cases validation.csv --out app  the tool as a web app that runs on the phone itself, without a network (offline.py)
+    medgemma-tools app --tool card.yaml                                the app of the one-line install, with a classifier of your own (app.py)
 
 --tool can be given several times: the model then has several tools for a case.
 --llm medgemma (default; runs on an NVIDIA card, the GPU of a Mac, or slowly on the CPU), mock (no model: for trying the
@@ -96,9 +97,13 @@ def make_llm(a):
     return L.MedGemma(a.model, image_tokens=a.image_tokens, sample=a.sample, device=a.device, local_files_only=a.offline)
 
 
-def make_agent(a):
+def make_agent(a, report=False):
+    """report: whether it writes reports where the command line does not say"""
+    if a.report and a.blind:
+        raise SystemExit('--report: the model has to look at the image itself, and --blind keeps it from it')
     tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
-    return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated, second_try=a.second_try)
+    return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated, second_try=a.second_try,
+                 report=(report and not a.blind) if a.report is None else a.report)
 
 
 def run(a):
@@ -181,7 +186,7 @@ def phone(a):
             check(a.host, a.port, a.key, a.online, a.public_url)
         except ValueError as problem:
             raise SystemExit(str(problem))
-        serve_page(make_agent(a), a.host, a.port, a.key, a.online, a.public_url)
+        serve_page(make_agent(a, report=True), a.host, a.port, a.key, a.online, a.public_url)
     except NoTunnel as problem:                                  # said in words, not as a trace
         raise SystemExit(str(problem))
     except OSError as problem:
@@ -271,6 +276,8 @@ def main(argv=None):
         p.add_argument('--blind', action='store_true', help='the model does not see the image, only the tools')
         p.add_argument('--hide-limits', action='store_true', help='the tools do not tell the model their limits and verdicts (the guard still uses them)')
         p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
+        p.add_argument('--report', action=argparse.BooleanOptionalAction, help='the model first looks at the image itself, and writes a report at the end from what it '
+                                                                               'saw and what the tools measured (default: only for `phone`)')
         p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case')
 
     p = sub.add_parser('run', help='one case through the agent')
@@ -350,6 +357,11 @@ def main(argv=None):
     p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
     p.set_defaults(do=serve)
 
+    sub.add_parser('app', help='the app of the one-line install: MedGemma 2 and a classifier on this laptop, in the browser')
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['app']:                                      # its options are its own
+        from .app import main as app
+        return app(argv[1:])
     a = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):                      # a name the console cannot show is written in escaped form, not an error
         if hasattr(stream, 'reconfigure'):

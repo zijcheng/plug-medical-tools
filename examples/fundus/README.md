@@ -16,7 +16,7 @@ medgemma-tools phone --tool examples/fundus/tool.yaml --llm mock
 ```
 
 Leave out `--llm mock` to run MedGemma 2, once [it is installed](../../README.md#medgemma-2), and add `--online` for an
-address on the internet ([On a phone](../../README.md#on-a-phone)). One command does both on a machine with 16 GB (macOS,
+address on the internet ([On a phone](../../docs/phone.md)). One command does both on a machine with 16 GB (macOS,
 Linux):
 
 ```bash
@@ -33,6 +33,10 @@ sh examples/fundus/online.sh                       # needs llama.cpp and cloudfl
 
 ## What a result says
 
+- **A report from two readers.** MedGemma 2 looks at the photograph first and notes the lesions it sees and where
+  (`signs` and `questions` in the card). Then the network reads the same photograph and gives the mean and the variance of its
+  30 passes. MedGemma weighs both and writes the report ([how](../../README.md#the-report)). Haemorrhages it saw clearly send
+  the photograph to a doctor, whatever the network says; microaneurysms or drusen alone do not.
 - **One disease only.** "Reported: nothing found" means: no moderate or worse diabetic retinopathy. An eye with another
   disease, such as macular degeneration, can get the same answer.
 - **The limits hold for photographs like those of the validation, prepared in the same way.** `fundus.py` repeats that

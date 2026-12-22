@@ -67,7 +67,7 @@ function draw(headline, text, label, more) {                 // a card in the lo
   status.append(el('span', '', headline));
   inner.append(el('div', 'mgt-case', label), status, el('div', 'mgt-why', text));
   head.append(inner);
-  foot.append(el('p', '', 'Research software. Not a medical device.'));
+  foot.append(el('p', '', 'Research software. Not a medical device, and not for a diagnosis.'));
   card.append(head);
   if (more) card.append(more);
   card.append(foot);

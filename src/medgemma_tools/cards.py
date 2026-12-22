@@ -17,6 +17,10 @@
     false_alarm: 0.05
     known: chest.known.npz                         # where `medgemma-tools known` writes what the network makes of the images the tool knows, not the images (default: next to the card)
     refused: 0.01                                  # of the usual images, the share that may go to a doctor as unlike the known ones
+    variance: true                                 # the model is also told the variance of the passes
+    signs: {drusen: small dull yellow spots}       # for a report: what the model itself looks for in the image, each with its look (report.py)
+    questions: ['Where is the optic disc?']        # and what it describes first
+    mild: [drusen]                                 # signs that may be there although every finding is absent
 
 The loader is called as loader(checkpoint, **loader_args) (without the checkpoint if the card names none) and returns
     a torch network, or a list of them (an ensemble)                -> torch_tools.TorchPredictor does the passes
@@ -45,7 +49,7 @@ from .tool import ClassifierTool
 
 KEYS = {'name', 'description', 'modality', 'labels', 'exclude', 'report', 'input', 'loader', 'checkpoint', 'loader_args', 'samples', 'activation',
         'preprocess', 'mc_dropout', 'autocast', 'device', 'limits', 'by', 'trained_on', 'version', 'missed', 'false_alarm', 'python_path', 'notes', 'offline', 'seed',
-        'known', 'refused'}
+        'known', 'refused', 'variance', 'signs', 'questions', 'mild'}
 REQUIRED = ('name', 'description', 'labels', 'loader')
 
 
@@ -144,7 +148,8 @@ def tool_from_card(card, load_limits=True, **options):
         raise ValueError('%s: the loader returned neither a network nor a function' % card['file'])
     version = card.get('version') or (dict(checkpoint=checksum(checkpoint), samples=samples) if checkpoint and Path(checkpoint).is_file() else None)
     how = dict(exclude=card.get('exclude') or (), report=card.get('report'), modality=card.get('modality', 'image'), input=card.get('input', 'image'),
-               by=card.get('by'), trained_on=card.get('trained_on'), version=version)
+               by=card.get('by'), trained_on=card.get('trained_on'), version=version, variance=card.get('variance', False), signs=card.get('signs'),
+               questions=card.get('questions') or (), mild=card.get('mild') or ())
     tool = ClassifierTool(predict, card['name'], card['description'], card['labels'], **dict(how, **options))
     tool.card = card
     if load_limits and Path(limits_path(card)).exists():

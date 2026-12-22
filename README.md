@@ -2,13 +2,134 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/zijcheng/plug-medical-tools/blob/main/notebooks/quickstart_colab.ipynb)
 
-Plug your own medical classifier into [MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it) as a tool.
-The model calls it, reads its probability and its uncertainty, and decides one thing for every case:
-**report it as it is**, or **send it to a doctor**.
+**[MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it) and your own medical classifier, in one app on your own laptop.**
+You drop an image on a page. MedGemma looks at it, the classifier measures it and says how uncertain it is, and you get a
+report with one decision: **the result goes out as it is**, or **a doctor reads the image**.
 
 > Research software. Not a medical device, and not for use in the care of patients.
 
-## Three steps
+<p align="center"><img src="docs/app.png" width="860" alt="The two pages of the app. Left: a button to choose an image, and three practice pictures to try. Right: the report on one of them, with what MedGemma saw, what the classifier measured, and what follows"></p>
+
+## Install the app
+
+One line. It fetches everything, makes an icon, and opens the page in your browser.
+
+**Mac with an Apple chip, or Linux.** Open the Terminal (on a Mac: press ⌘ and the space bar, type `Terminal`, press Return).
+Copy this line with the button at its right end, paste it there and press Return:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.sh | sh
+```
+
+A newer Mac may answer *Possible malware, Paste blocked*. It says so of any line from a web page when the Terminal is
+rarely used ([Apple](https://support.apple.com/en-us/127377)). [`install.sh`](install.sh) is there to be read first; if you
+trust it, press **Paste Anyway**.
+
+**Windows 10 or 11.** Open PowerShell (press Start, type `PowerShell`, press Enter). Copy this line, paste it there and press Enter:
+
+```powershell
+irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1 | iex
+```
+
+| | |
+|---|---|
+| **It needs** | 16 GB of memory, 9 GB of free room, and a Mac with an Apple chip (M1 or newer) and macOS 14 or newer, or a PC with an Intel or AMD chip. Windows also needs Microsoft's Visual C++ runtime; most PCs have it, and the install says where it is if yours has not |
+| **It takes** | a download of 7 GB, nearly all of it MedGemma 2: 6 minutes at 20 MB/s. If it breaks off, the same line goes on from there |
+| **Start** | the icon **Plug Medical Tools**. On a Mac: press ⌘ and the space bar, type `Plug`, press Return |
+| **Update** | **Update** at the foot of the first page, or the same line again. It takes less than a minute |
+| **End** | **Quit** at the foot of the first page |
+| **Remove** | [one line](#remove-the-app). Everything lies in one folder, but for the icon |
+
+- **Your images stay on your laptop.** The page and MedGemma answer this laptop alone, and no image is sent anywhere or written to
+  a file. It works without the internet once it is installed.
+- **A report is kept for an hour**, or until Quit or Update. Print the page to keep it.
+- **It costs nothing and asks for no password and no account.**
+- **You can read what it does before you run it:** [`install.sh`](install.sh), [`install.ps1`](install.ps1), and
+  [`install.py`](src/medgemma_tools/install.py), which does the work. MedGemma 2, llama.cpp and uv come in fixed versions and are
+  checked against their checksums; the Python packages come in the versions of [`laptop.txt`](laptop.txt).
+- **MedGemma 2 is Google's**, under [terms of its own](https://developers.google.com/health-ai-developer-foundations/terms).
+  Installing it means that you accept them.
+- **So far it has been run on one Mac** with an Apple chip and 16 GB. The ways for Windows and Linux are written but not tried
+  yet. If one fails, please [say so](https://github.com/zijcheng/plug-medical-tools/issues), with the last lines it wrote.
+
+### The classifier in it
+
+The app comes with a **practice classifier**: it finds a brighter square in grey noise and knows nothing of medicine. Three
+pictures on its page show how a case can end: reported as present, reported as absent, and sent to a doctor. Another classifier
+takes its place:
+
+**Your own.** Describe it in [a card](#your-model-as-a-tool), [set its limits](#limits-and-the-guard), and name the card once; the
+app keeps it. Without limits every image goes to a doctor.
+
+```bash
+~/.medgemma-tools/venv/bin/medgemma-tools app --tool my_classifier/tool.yaml
+```
+
+In PowerShell: `& "$env:LOCALAPPDATA\medgemma-tools\venv\Scripts\medgemma-tools.exe" app --tool my_classifier\tool.yaml`
+
+PyTorch is there already. Another package it needs is added with
+`~/.medgemma-tools/uv pip install --python ~/.medgemma-tools/venv NAME`, in PowerShell with
+`& "$env:LOCALAPPDATA\medgemma-tools\uv.exe" pip install --python "$env:LOCALAPPDATA\medgemma-tools\venv" NAME`.
+
+**The eye classifier** of [`examples/fundus`](examples/fundus). It looks at photographs of the retina for one disease, diabetic
+retinopathy, moderate or worse, and is for non-commercial use only. Its weights are not public. Whoever may read them names the
+place on Hugging Face where they are, or a folder, and is asked to sign in (on a Mac it needs macOS 15):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.sh | sh -s -- --eye OWNER/NAME
+```
+
+In PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1))) --eye OWNER/NAME`
+
+The sign-in stays on the laptop, where every program of Hugging Face looks for it (`.cache/huggingface/token` in your own folder).
+Delete that file to end it.
+
+### Remove the app
+
+Press **Quit** first. Then, on a Mac:
+
+```bash
+rm -rf ~/.medgemma-tools ~/Applications/"Plug Medical Tools.app"
+```
+
+On Linux:
+
+```bash
+rm -rf ~/.medgemma-tools ~/.local/share/applications/plug-medical-tools.desktop
+```
+
+On Windows, in PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\medgemma-tools"
+'Desktop', 'Programs' | ForEach-Object { Remove-Item (Join-Path ([Environment]::GetFolderPath($_)) 'Plug Medical Tools.lnk') }
+```
+
+## How a case goes
+
+1. **MedGemma looks at the image**, before any number is known, and notes what it sees and where.
+2. **The classifier reads the same image** several times, each time a little differently (a Bayesian network), and gives the mean
+   as a probability, with a 95 % interval, and the variance where its card asks for it.
+3. **MedGemma weighs both**, with the image still in front of it.
+4. **It writes [the report](#the-report)**: what it saw, what was measured, and what follows from both.
+
+A fixed rule has the last word. A result goes out only when the whole interval lies on one side of limits that were set on
+validation cases, and when MedGemma agrees. Otherwise a doctor reads the image. MedGemma can send an image to a doctor, never keep
+it from one. On a Mac with an M3 chip a practice picture takes about two minutes. An image with more to describe takes longer.
+
+## Other ways to use it
+
+They need [the package](#install-the-package), in a folder of its own. The app alone does not bring its commands to your terminal.
+
+| | |
+|---|---|
+| [From Python](#three-steps-in-python) | three steps, in a script or a notebook |
+| [On a phone](docs/phone.md) | the phone as screen and camera, your computer does the work: in the same network, or from anywhere |
+| [From Claude](docs/claude.md) | Claude in the place of MedGemma calls your classifier |
+| [On the phone itself](docs/offline.md) | your classifier alone, without a network and without MedGemma |
+| [On the command line](#command-line) | single cases, and whole sets with their scores |
+
+## Three steps in Python
 
 ```python
 from medgemma_tools import Agent, MedGemma, medical_tool, show
@@ -40,7 +161,9 @@ Case bright: Reported: pneumonia
 No GPU at hand? Put `MockLLM()` where `MedGemma()` stands. It calls the tool and decides as the tool says, and
 everything else is the real thing. That is how the notebook and the first two examples run.
 
-## Install
+## Install the package
+
+For use from Python and on the command line. The app above brings its own copy.
 
 Python 3.9 or newer. The package installs as `medgemma_tools`, with the command `medgemma-tools`.
 
@@ -118,7 +241,7 @@ In another terminal, name it to `medgemma-tools run`, `evaluate` or `phone`:
 medgemma-tools phone --tool tool.yaml --llm server --url http://127.0.0.1:8080/v1 --model medgemma-2-E4B-it
 ```
 
-- On a Mac with an M3 and 16 GB, on battery in Low Power Mode, a case took 1.5 to 2.5 minutes.
+- On a Mac with an M3 and 16 GB, on battery in Low Power Mode, a case without [the report](#the-report) took 1.5 to 2.5 minutes.
 - llama.cpp gives an image 280 tokens unless told otherwise; MedGemma 2 was trained with 1120.
 - The reasoning ends after 512 tokens, because now and then it runs in a circle.
 - `--cors-origins localhost` keeps the web pages open in your browser away from the model.
@@ -193,8 +316,8 @@ From then on it refers every case that is unlike all of them, whatever its proba
 with it (`--refused`).
 
 - **It stops most pictures of other things, not all**, and the more people it has seen, the fewer pass. It is no check of
-  quality: an image of the right kind that is too dark or cut off can pass. And it sees no more than the network does: to
-  the small one of `examples/card`, some empty grey pictures look like an image it knows.
+  quality: an image of the right kind that is too dark or cut off can pass. And it sees no more than the network does: a
+  network with few features can take an empty picture for an image it knows.
 - **Not the images it was trained on.** The network has fitted those, and new ones lie further out: in a small test 9 to
   24 % of the usual images were then refused, not 1 %.
 - **Where a person has several images, say so**: `--cases table.csv` with the columns `image` and `person`. A folder counts
@@ -211,175 +334,37 @@ with it (`--refused`).
 `show(result, image=image)` draws it as a card in a notebook, in light or dark as the system is, and prints it as
 text in a terminal. `result_card(result)` gives the card as HTML for a page of your own.
 
-## On a phone
+### The report
 
-The phone as screen and camera, the pipeline unchanged on your machine:
+`Agent(MedGemma(), [tool], report=True)`, `--report` on the command line, and the app and the page for a phone by themselves. The
+order of a case is then:
 
-```bash
-python examples/card/make_cases.py        # the example tool: made-up images and a small trained network
-medgemma-tools calibrate examples/card/tool.yaml --cases examples/card/cases/validation.csv
-medgemma-tools phone --tool examples/card/tool.yaml --llm mock
+1. **MedGemma looks at the image**, before any tool has spoken, and notes each lesion with its place: clear or possible.
+2. **Your classifier reads the same image**, never the notes, and answers with its probability (the mean of the passes),
+   their variance and the interval.
+3. **MedGemma weighs both**, the image still in front of it, and hands in its decision.
+4. **MedGemma writes the report** on the case as it was decided: what it saw, what was measured, what follows from both.
+
+The look comes first because a number pulls what a language model sees: with a wrong result in the prompt, an earlier
+MedGemma called 43 % of the eyes without the disease free of it, and 76 % without that result
+([arXiv 2509.13234](https://arxiv.org/html/2509.13234)). Two rules hold it to its notes. A lesion it saw clearly while every
+tool says absent sends the case to a doctor, also when it gives in to the number later. And the program checks the report: a
+number nobody measured, a lesion it had not noted, one it left out, a word on treatment, and that part is written by the
+program instead, and says so.
+
+`agent.run` then also returns `seen` (the notes) and `report` (each part with who wrote it). What to look for is up to you:
+
+```python
+@medical_tool(name='classify_retinopathy', ..., variance=True,                 # tell the model the variance too
+              signs={'haemorrhages': 'dark red blots', 'drusen': 'dull yellow spots'},     # the lesions, each with its look
+              questions=['Where are the optic disc and the macula?'],          # what it describes first
+              mild=['drusen'])                                                 # may be there although the tool says absent
 ```
 
-Leave out `--llm mock` to run MedGemma 2, and put a card of your own in the place of the example. It prints an
-address. Open it on a phone in the same network as the machine (the same Wi-Fi), choose or take a picture, and the page
-shows the result card when the agent has read it: MedGemma 2 calls the tool and decides, the guard has the last word,
-as with `medgemma-tools run`. Under the card stands everything the model wrote, turn by turn: its reasoning, its
-text, each call with its arguments, what each tool answered, and every turn word for word. From Python: `from medgemma_tools.phone import serve`, then
-`serve(Agent(MedGemma(), [classify_pneumonia]))`.
-
-- **The image goes from the phone to your machine and no further** (online it takes [another way](#online-from-any-network)).
-  It is held in memory, never written to a file, and dropped when it has been read. A small copy for the result card
-  (112 pixels) and what the model wrote stay until the case is forgotten. Within the network it travels without https:
-  use a network you trust.
-- **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
-  result are forgotten an hour after the image came.
-- **One image is read at a time**, in the order they came. The page shows what the model has written so far, and the
-  result when it is there.
-- **The first start** may bring a question from macOS or Windows whether Python may accept connections. Allow it, or
-  the phone cannot reach the page.
-- **The stand-in model writes two lines, not a reading.** With `--llm mock` the page shows what a model would be
-  shown and answered, but only MedGemma 2 looks at the image and reasons about it.
-- **An image of another kind than the tool was trained on** gets numbers all the same, and they mean nothing. Its passes
-  may scatter or agree, so the interval is no reliable warning. [Show the tool the images it
-  knows](#images-of-another-kind), and it refers most of the others.
-
-It needs nothing beyond the package. With `pip install -e ".[phone]"` the terminal also shows the address as a code for
-the phone's camera, which saves typing it. It has been run with MedGemma 2 behind it (the build with 4 bits a weight, on
-a Mac), near by and online, in a browser the size of a phone, and its page has been opened on an iPhone.
-
-### Online, from any network
-
-```bash
-medgemma-tools phone --tool examples/card/tool.yaml --llm mock --online
-```
-
-The same page at an address on the internet, over https, for a phone anywhere. A quick tunnel of Cloudflare leads from
-that address to your machine. The program `cloudflared` opens it, without an account and without a change to your router
-(macOS: `brew install cloudflared`; [other systems](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)).
-
-- **The image passes through Cloudflare**, where it is in the clear between two stretches of https. The page says so
-  before an image is chosen. For the images of patients, ask first whoever answers for them.
-- **Whoever has the address can use the tools.** Online the key in it has 24 letters, and your machine answers the tunnel
-  alone, not its own network.
-- **The address lasts as long as the command runs**; the next start brings another one, and Cloudflare promises nothing
-  about how long such a tunnel stays up. An address that stays needs a tunnel or a host of your own, which leads to
-  `http://127.0.0.1:8000` on your machine (`--port` for another number): `--public-url https://eyes.example.org --key ...`
-  in the place of `--online`, with a key of 16 characters or more.
-- **Your machine does the work, so it has to stay awake.** On a Mac: `caffeinate -i medgemma-tools phone ...`, and leave
-  the lid open.
-
-## From Claude, on a phone
-
-The same tools and the same guard with Claude in the place of MedGemma: the Claude app on a phone, the desktop app or
-claude.ai calls your classifier through a connector (an MCP server).
-
-```bash
-pip install -e ".[mcp]"
-medgemma-tools serve --tool tool.yaml --public-url https://the-address-of-your-machine
-```
-
-`tool.yaml` is a card of yours, [calibrated](#command-line). From Python: `from medgemma_tools.mcp_server import serve`,
-then `serve([classify_pneumonia], public_url=...)`.
-
-1. **An address on the internet.** Claude's servers call the connector, not the phone, so your machine needs an
-   address they can reach, over https: a tunnel to it (`cloudflared tunnel --url http://localhost:8000`, ngrok), or a
-   host that has one. Start the tunnel first and give its address to `--public-url`.
-2. **The connector.** `serve` prints its address. Add it to Claude as a custom connector on claude.ai or in the
-   desktop app (Settings, Connectors); the phone app then has it too.
-3. **A case.** Ask Claude to read an image. A button appears in the conversation: choose the image, and Claude calls
-   the tool and hands in its decision. The result card appears in the conversation too. Where the app draws no button,
-   Claude gives you the address of a page that does the same.
-
-Claude gets three kinds of tool: `new_case`, yours, and `submit_decision`.
-
-- **The image goes through the button, not the attachment.** An image attached in the chat does not reach a tool:
-  Claude hands attachments only to connectors of its directory, not to one you add by its address. From the button it
-  goes to your server and no further: Claude is told the numbers, not shown the picture. It is held in memory, never
-  written to a file, and dropped when the case is decided. `--show-image` sends Claude a copy to look at, as the agent
-  shows MedGemma the image; the picture then leaves your machine.
-- **The guard is the agent's.** A case goes out only when Claude's decision and the limits agree. The first decision
-  on a case is final, and a tool asked twice gives its first answer again, so asking again changes nothing.
-- **The key in the address is the only lock.** Whoever has the connector's address can run the tools. A new key is
-  made at every start; set `MEDGEMMA_TOOLS_MCP_KEY` (16 characters or more) to keep one. A case and its page are
-  forgotten an hour after the case began.
-- **What Claude writes in the chat is Claude's.** The server decides what `submit_decision` returns and what the page
-  shows, and that is the outcome that counts.
-
-It has been run against the MCP client of the `mcp` package, and the button and the card against the host side of the
-MCP Apps library in a browser the size of a phone; not yet from the Claude apps themselves. It needs Python 3.10 or
-newer and version 2 of `mcp`.
-
-## On the phone itself, without a network
-
-The classifier and its validated rule as a web app: the phone runs the network itself, and after the first visit it
-needs neither a network nor your machine. Nothing is taken from an app store. MedGemma 2 is not part of it (it is too
-large for a phone's browser): the validated rule alone decides, so a case is reported only when every finding is inside
-its limits, and every other case is referred to a doctor. What MedGemma 2 writes about a case is on the page of
-`medgemma-tools phone`, [above](#on-a-phone).
-
-```bash
-pip install -e ".[offline]"
-python examples/card/make_cases.py        # the example tool: made-up images and a small trained network
-medgemma-tools offline examples/card/tool.yaml --cases examples/card/cases/validation.csv --out app
-medgemma-tools offline --out app --serve
-```
-
-The first command makes the folder `app`; the second shows it at `http://localhost:8000/`, which is enough to try it in
-a browser on the same machine. A phone keeps an app only from an `https` address:
-
-1. While `--serve` runs, give it such an address with a tunnel on the same machine, for example
-   `cloudflared tunnel --url http://localhost:8000`.
-2. Open the address the tunnel prints in Safari on the iPhone, then Share, **Add to Home Screen**.
-3. Open it from the Home Screen once while the tunnel still runs, and wait until the page says "Kept on this device".
-   From then on it opens without a network: stop the tunnel and `--serve`.
-
-A card of your own needs one more entry, because Python preprocessing cannot run on a phone. It declares the
-preprocessing in the one form the phone can do: scaled to 0..1, resized (antialiased bilinear), then `(x - mean) / std`.
-
-```yaml
-offline:
-  size: 224                           # the side the network takes, or [height, width]
-  colour: rgb                         # rgb or grey
-  mean: [0.485, 0.456, 0.406]
-  std: [0.229, 0.224, 0.225]
-```
-
-What the export does so that the phone gives what your machine gives:
-
-- **The randomness is moved with the network.** Dropout that is left on, and weights that are drawn at every pass
-  (`GaussianWeights`, or a posterior kept as a precision next to every weight, as in variational continual learning),
-  are written into the ONNX file as random draws. A plain conversion freezes both: every pass then agrees and the
-  interval collapses, with no error. The export compares the passes of the file with the passes of the network and
-  refuses a file that does not match.
-- **The declared preprocessing is checked** against the tool's own on the validation cases; a declaration that gives
-  other numbers is refused.
-- **The limits are set anew**, on the validation cases run through exactly what the phone runs. They are the app's
-  own; the limits of the card are not touched.
-- **The phone checks itself** at its first start: made-up images through the whole chain, and the rule and the result
-  card on fixed numbers. A phone that computes something else reads nothing.
-
-- **The image stays on the phone.** The page may fetch only its own files and sends nothing.
-- **The folder holds the weights.** Whoever can open its address can copy them: a tunnel's address is public for as
-  long as the tunnel runs. No validation image goes into the folder.
-- **What the phone cannot do:** anything before the network other than the declared steps (a crop to the organ, a
-  segmentation), images that are not 8-bit PNG or JPEG, the [check for images of another kind](#images-of-another-kind),
-  and the same draws for every case (`seed`). A JPEG is decoded by the phone's own decoder, whose pixels
-  can differ from your machine's by a grey level or two.
-- **Size and speed** are those of the network: the folder is the ONNX file (in parts of 32 MB where it is larger)
-  plus 15 MB for the runtime ([onnxruntime-web](https://www.npmjs.com/package/onnxruntime-web), fetched from the npm
-  registry at the export and checked against its checksum; `--runtime` takes a copy where the machine has no network).
-  Every pass is one run of the network on the phone's processor. A network with drawn weights is twice its size (a mean
-  and a spread per weight) and needs several times that in memory.
-- **A large network may be too much for a phone.** A ViT-B/14 with a Gaussian over each of its 86 million weights
-  (random weights, to measure) made a folder of 700 MB; a desktop browser kept it, opened it without a network and
-  took 3 s a pass, but used 2.5 GB of memory and more, which a phone's browser does not give a page.
-- **The export takes its time on a large network**: it runs every validation case through the ONNX file, with
-  onnxruntime on this machine (on an NVIDIA card where `onnxruntime-gpu` is installed; that path has not been run).
-
-It has been run with small networks (dropout, drawn weights, an ensemble) in a browser the size of a phone, with the
-network cut after the first visit, and with the ViT-B/14 above in the same browser on a computer; not yet on an iPhone.
-From Python: `from medgemma_tools.offline import export`.
+A card has the same four keys. **The lesions are the weak part.** Earlier versions of MedGemma, not trained further, named
+very few lesions and places right in photographs of the retina ([arXiv 2605.22414](https://arxiv.org/html/2605.22414)); for
+MedGemma 2 nothing is published yet. It overlooks some, and now and then takes the macula for a haemorrhage. That is why its
+notes can send a case to a doctor and never keep one from it. A case takes about twice as long as without the report.
 
 ## Command line
 
@@ -392,8 +377,8 @@ medgemma-tools evaluate  --tool examples/card/tool.yaml --cases examples/card/ca
 ```
 
 Leave out `--llm mock` to run MedGemma 2. `medgemma-tools phone`, `medgemma-tools serve` and `medgemma-tools offline`
-are above ([on a phone](#on-a-phone), [from Claude](#from-claude-on-a-phone),
-[on the phone itself](#on-the-phone-itself-without-a-network)), and `medgemma-tools --help` lists the rest.
+have pages of their own ([on a phone](docs/phone.md), [from Claude](docs/claude.md),
+[on the phone itself](docs/offline.md)), and `medgemma-tools --help` lists the rest.
 
 ## Examples
 

@@ -53,7 +53,7 @@ MUTANTS = [
     ('agent.py', "if any((f in decision['findings_present']) != (v == 'present') for f, v in verdicts.items() if v is not None):", 'if False:', 'test_agent.py', 'the guard accepts a disagreement'),
     ('agent.py', "if action == 'report' and not (", 'if False and not (', 'test_agent.py', 'a finding placed in no list or in both is accepted'),
     ('agent.py', 'sorted(present + absent) == sorted(set(names))', 'set(present + absent) <= set(names)', 'test_agent.py', 'a finding that was not placed at all is accepted'),
-    ('agent.py', "== case['id']:", "!= '':", 'test_agent.py', "another case's result is accepted"),
+    ('agent.py', "in (case['id'], 'Case ' + case['id']):", "!= '':", 'test_agent.py', "another case's result is accepted"),
     ('agent.py', "if c['name'] == 'submit_decision' and set(answers) != set(by_name):", 'if False:', 'test_agent.py', 'a decision before the tools is taken'),
     ('agent.py', 'if require_validated and (unchecked or not validated):', 'if False:', 'test_agent.py', 'require_validated lets unvalidated cases out'),
     ('agent.py', "'reasoning': answer.get('reasoning', '')", "'reasoning': ''", 'test_agent.py', 'the reasoning before a call is not handed back'),
@@ -111,7 +111,7 @@ MUTANTS = [
     ('mcp_server.py', "if now - c['began'] > self.keep]", 'if False]', 'test_mcp_server.py', 'cases are never forgotten'),
     ('mcp_server.py', "case = self.cases.get(str(arguments.get('case_id')))", 'case = next(iter(self.cases.values()), None)', 'test_mcp_server.py', 'a call is answered with whatever case there is'),
     ('mcp_server.py', "streamable_http_path='/%s/mcp' % check_key(key)", "streamable_http_path='/mcp'", 'test_mcp_server.py', 'the connector answers without its key'),
-    ('pages.py', "e(case), e(headline), e(text), more)", "e(case), e(headline), text, more)", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
+    ('pages.py', "e(case), e(headline), e(text), more, ", "e(case), e(headline), text, more, ", 'test_mcp_server.py', 'a name is written into the page of a case as it comes'),
     ('mcp_server.py', "image=case['thumb'] if self.show_image else None", "image=case['thumb']", 'test_mcp_server.py', 'a copy of the image goes through Claude on the card, unasked'),
     ('mcp_view.py', ".replace('<', '\\\\u003c')", '', 'test_mcp_server.py', 'a name ends the script of the page in the conversation'),
     ('mcp_server.py', "anywhere = dict(HEADERS, **{'Access-Control-Allow-Origin': '*'})", 'anywhere = dict(HEADERS)', 'test_mcp_server.py', 'the button in the conversation may not send its image'),
@@ -128,15 +128,14 @@ MUTANTS = [
     ('phone.py', 'check_key(key, 16 if through else 8)', 'key', 'test_phone.py', 'a key that can be guessed is accepted'),
     ('phone.py', "'The image could not be read', case['error'], label", "'The image could not be read', '', label", 'test_phone.py', 'a failed case does not say why'),
     # what the model wrote, under the result card
-    ('phone.py', "+ conversation_card(case['said']) + another), True", "+ another), True", 'test_phone.py', 'the page does not show what the model wrote'),
+    ('phone.py', "+ conversation_card(case['said'], called=self.called) + another), True", "+ another), True", 'test_phone.py', 'the page does not show what the model wrote'),
     ('display.py', "c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']", "c.get('text', c.get('image')) for c in m['content']",
      'test_display.py', 'the image is kept with the conversation'),
     ('display.py', "' mgt-code' if code else '', e(text))", "' mgt-code' if code else '', text)", 'test_display.py', "what the model wrote in its turns is written into the page as it comes"),
-    ('display.py', "inner = '<div class=\"mgt-name\">%s answered</div>' % e(s['name'])", "inner = '<div class=\"mgt-name\">%s answered</div>' % s['name']",
-     'test_display.py', 'the name a model gave a call is written into the page as it comes'),
+    ('display.py', "%s</details>' % (e(label), words(text, code))", "%s</details>' % (label, words(text, code))", 'test_display.py', 'the name a model gave a call is written into the page as it comes'),
     ('display.py', "raw=raw[turn - 1] if turn <= len(raw) else ''", "raw=raw[0] if raw else ''", 'test_display.py', 'every turn shows the words of the first'),
-    ('display.py', "said += [part('Calls %s' % c['name'], as_json(c['arguments']), True) for c in s['calls']]", 'said += []', 'test_display.py', 'the calls of the model are left out'),
-    ('display.py', "said = [part('Reasoning', s['reasoning'])] if s['reasoning'] else []", 'said = []', 'test_display.py', 'the reasoning of the model is left out'),
+    ('display.py', "+ str(a.get('reason', '')), False)", "+ '', False)", 'test_display.py', 'the reason of the decision is left out'),
+    ('display.py', "said += [fold('Its reasoning', s['reasoning'])] if s['reasoning'] else []", 'said += []', 'test_display.py', 'the reasoning of the model is left out'),
     ('display.py', "steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))", "pass", 'test_display.py', 'what the tools answered is left out'),
     # the app that runs on the phone itself
     ('offline.py', "setattr(parent, name, Mask(layer.p, not isinstance(layer, dropout.Dropout)))", 'pass', 'test_offline.py',
@@ -164,7 +163,7 @@ MUTANTS = [
     ('phone.py', "                    case['said'] = said                                          # its page shows it", "                    said                                                         # its page shows it",
      'test_phone.py', 'the page keeps quiet while the model is at work'),
     ('agent.py', """                if on_turn:
-                    on_turn(messages, raw)
+                    on_turn(look + messages, raw)
                 if done:""", """                if done:""", 'test_agent.py', 'what a tool answered is not told to whoever shows the case'),
     ('agent.py', "done, tried = decision is not None or tried or not self.second_try, True", "done = decision is not None or not self.second_try", 'test_agent.py',
      'the model is handed back its decision for as long as it likes'),
@@ -291,17 +290,53 @@ MUTANTS = [
     ('calibration.py', '    people = named(people)\n', '', 'test_calibration.py', 'a case without a name stops the calibration'),
     ('cli.py', 'np.array(y), named(people)', 'np.array(y), None if None in people else people', 'test_cli.py', 'one empty cell makes the calibration forget who the others are'),
     ('offline.py', '        if predict.mc_dropout:\n', '        if False:\n', 'test_offline.py', 'the phone draws nothing because a second tool uses the network'),
-    ('cli.py', 'require_validated=a.require_validated, second_try=a.second_try)', 'require_validated=False, second_try=a.second_try)', 'test_phone.py', '--require-validated does nothing'),
+    ('cli.py', 'require_validated=a.require_validated, second_try=a.second_try,', 'require_validated=False, second_try=a.second_try,', 'test_phone.py', '--require-validated does nothing'),
     ('cli.py', 'a.key, a.online, a.public_url)\n    except NoTunnel', 'a.key, a.online)\n    except NoTunnel', 'test_phone.py', '--public-url does nothing'),
     ('../../examples/fundus/fundus.py', "    square.save(buffer, 'JPEG', quality=95)", "    square.save(buffer, 'PNG')", 'test_fundus.py', 'photographs are read that were not stored as those of the validation'),
     ('../../examples/fundus/fundus.py', '.resize((256, 256), Image.LANCZOS)', '.resize((256, 256), Image.BILINEAR)', 'test_fundus.py', 'photographs are made smaller by another filter than those of the validation'),
+    ('agent.py', '                                     R.unexplained(seen, verdicts, self.mild))', '                                     ())', 'test_report.py', 'what the model saw before the number does not count once it gives in to the number'),
+    ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['sign'] not in mild]", 'test_report.py', 'a lesion it was not sure of sends a case to a doctor'),
+    ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['clear']]", 'test_report.py', 'a few microaneurysms send every case to a doctor'),
+    ('agent.py', "text = 'Case %s: one %s. %s' % (case['id'], modality, R.again(seen))", "text = 'Case %s: one %s. %s' % (case['id'], modality, R.again([]))", 'test_report.py', 'the model decides without its own notes'),
+    ('report.py', "    said += ['a number that was not measured: %s' % n for n in unmeasured(text, findings)]\n", '', 'test_report.py', 'a report quotes numbers nobody measured'),
+    ('report.py', "    said += ['a lesion that was not noted: %s' % name for name in names_in(text, signs) if name not in known]\n", '', 'test_report.py', 'a report names lesions the model never noted'),
+    ('report.py', "        return ['the number says nothing about an image like this one']\n", '        pass\n', 'test_report.py', 'a number that means nothing may be called sure'),
+    ('report.py', "    elif any(f['verdict'] not in ('present', 'absent') for f in findings) and any(", '    elif False and any(', 'test_report.py', 'a report calls certain what the limits do not'),
+    ('agent.py', '(dict(unlike=True) if UNLIKE in answers[tool.name] else {})', '{}', 'test_report.py', 'the report does not know that the image is of another kind'),
+    ('uncertainty.py', 's.var(0, ddof=1)', 's.var(0)', 'test_report.py', 'the variance is too small'),
+    ('llm.py', 'chat_template_kwargs=dict(enable_thinking=False), reasoning_budget_tokens=0)', 'chat_template_kwargs=dict(enable_thinking=False))', 'test_report.py', 'the look is lost in reasoning'),
+    ('display.py', "        if one['faults']:\n", '        if False:\n', 'test_report.py', 'a part the program wrote passes for the words of the model'),
+    ('install.py', 'if part.stat().st_size != size or checksum(part) != sha256:', 'if part.stat().st_size != size:', 'test_install.py', 'a file with another checksum is installed'),
+    ('install.py', 'if have and answer.status != 206:', 'if False:', 'test_install.py', 'a whole file is appended to the half that was there'),
+    ('install.py', 'if now and have and now[0] == have[0]:', 'if False:', 'test_install.py', 'Update installs the version that is there already'),
+    ('install.py', "t.extractall(folder, filter='data')", "t.extractall(folder, filter='fully_trusted')", 'test_install.py', 'an archive may write outside its folder'),
+    ('install.py', 'os.O_TRUNC, 0o600)', 'os.O_TRUNC, 0o644)', 'test_install.py', 'other users of the laptop can read the key of the page'),
+    ('install.py', '    if one is None:\n        raise Busy(', '    if False:\n        raise Busy(', 'test_install.py', 'two installs work in one folder'),
+    ('install.py', '        with take_over(home):\n', '        with one:\n', 'test_install.py', 'a click starts the app while its files are replaced'),
+    ('install.py', 'if a.from_page and not isinstance(problem, Busy) and', 'if False and', 'test_install.py', 'an update that fails leaves no app running'),
+    ('install.py', '        if own.is_file():                                        # a classifier of their own, named with `app --tool`: it is kept\n            return python, own\n', '', 'test_install.py', "an update takes one's own classifier out"),
+    ('app.py', "'--host', '127.0.0.1'", "'--host', '0.0.0.0'", 'test_app.py', 'MedGemma answers the whole network'),
+    ('app.py', "'--no-ui', '--offline'", "'--no-ui'", 'test_app.py', 'llama.cpp may go to the internet'),
+    ('app.py', "server(agent, '127.0.0.1', port,", "server(agent, '0.0.0.0', port,", 'test_app.py', 'the page answers the whole network'),
+    ('app.py', 'if owner and not alive(owner):', 'if False:', 'test_app.py', 'the app goes on after its icon has ended'),
+    ('app.py', '        medgemma.close()\n', '', 'test_app.py', 'MedGemma stays in the memory after the end'),
+    ('app.py', 'return [e(line) for line in lines]', 'return [line for line in lines]', 'test_app.py', 'a note of a card can bring its own HTML'),
+    ('app.py', 'if not updating or updating[-1].poll() is not None:', 'if True:', 'test_app.py', 'Update pressed twice installs twice at once'),
+    ('app.py', '            tool_from_card(card)                                 # before it is kept: one that cannot be used would stop every later start\n', '            pass\n', 'test_app.py', 'a card that cannot be used is kept'),
+    ('install.py', 'if not ((new if where else folder) / name).is_file()]', 'if not (folder / name).is_file() and not (new / name).is_file()]', 'test_install.py', 'new weights go by old limits'),
+    ('install.py', "            for name in WEIGHTS[1:]:                             # what was made for other weights\n                (folder / name).unlink(missing_ok=True)\n", '            pass\n', 'test_install.py', 'new weights are held to what the old ones know'),
+    ('install.py', '        if eye or own in of_ours(home):\n', '        if eye or home in own.parents:\n', 'test_install.py', "one's own classifier goes because of the folder it is in"),
+    ('install.py', '    end_left_behind(home)\n    if ended:\n', '    if ended:\n', 'test_install.py', 'a number stays that --stop would end, whoever has it by now'),
+    ('install.py', 'if app is not None and app.exists():', 'if app is not None:', 'test_install.py', 'an app whose icon was moved is not started'),
+    ('app.py', 'if (a.stop or a.tool) and busy():', 'if False:', 'test_app.py', 'a classifier named during an update is lost'),
+    ('app.py', 'dict(settings, tool=str(card), environment=environment)', 'dict(settings, tool=str(card))', 'test_app.py', 'a card needs what was set in the terminal'),
 ]
 
 
 def copy_with(tmp_path, file=None, old=None, new=None):
     for folder in ('src', 'tests', 'examples', 'notebooks'):         # the package, its tests, and what the tests read
         shutil.copytree(os.path.join(ROOT, folder), tmp_path / folder, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'cases', '.ipynb_checkpoints', '*.npz'))
-    for name in ('README.md', 'pyproject.toml'):
+    for name in ('README.md', 'pyproject.toml', 'LICENSE', 'install.sh', 'install.ps1', 'laptop.txt'):
         shutil.copy(os.path.join(ROOT, name), tmp_path / name)
     if file:
         path = tmp_path / 'src' / 'medgemma_tools' / file

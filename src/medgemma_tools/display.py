@@ -5,7 +5,9 @@
 
     result_card(result)                        the card as HTML, to put on a page of your own
     result_text(result)                        the same in plain text
-    conversation_card(conversation(result))    what the model wrote, turn by turn, and what it was answered
+    conversation_card(conversation(result))    how the result came about, step by step: what the model wrote, and what it was answered
+
+Of an agent that writes reports (report.py) the card shows the report first, then what each tool measured.
 
 The card needs nothing but the standard library: no fonts, scripts or images are loaded from anywhere. It follows the
 system's light or dark appearance (theme='light' or 'dark' fixes one, for a page that does not follow the system), keeps
@@ -16,6 +18,8 @@ import html
 import io
 import json
 import sys
+
+from . import report as R
 
 # One set of colours per appearance. Text colours are held to 4.5:1 on the card (tests/test_display.py computes it).
 THEMES = {
@@ -67,6 +71,9 @@ STYLE = """
 .mgt-foot { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--mgt-separator);
   font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); }
 .mgt-foot p + p { margin-top: 0.375rem; }
+.mgt-report p { margin-top: 0.125rem; overflow-wrap: anywhere; }
+.mgt-report .mgt-name { margin-top: 0.625rem; font-size: 0.9375rem; line-height: 1.25rem; }
+.mgt-report .mgt-note { margin-top: 0.25rem; }
 @media (prefers-contrast: more) { .mgt-card { --mgt-label2: var(--mgt-label); --mgt-separator: var(--mgt-label); } }
 """ % {'light': variables('light'), 'dark': variables('dark'), 'font': FONT}
 
@@ -103,18 +110,57 @@ def limits_note(f):
 
 def measured(f):
     if f.get('interval'):
-        return '%d %% interval %.3f to %.3f' % (f.get('level') or 95, f['interval'][0], f['interval'][1])
+        return '%s%d %% interval %.3f to %.3f' % ('' if f.get('variance') is None else 'Variance %s, ' % R.number(f['variance']), f.get('level') or 95, *f['interval'])
     return 'One pass: no interval'
+
+
+# The guard's reason in the words of the page, for whoever does not know the package
+REASONS = {'outside the validated limits': 'The classifier is not certain enough: its interval does not stay within the validated limits.',
+           'outside the limits': 'The classifier is not certain enough: its interval does not stay within the limits.',
+           'the model refers': '%s does not find the reading certain enough.', 'no valid decision from the model': '%s gave no valid decision.',
+           'model and tool disagree': '%s and the classifier do not agree.',
+           'model and validated rule agree': '%s and the classifier agree, and the classifier is certain enough.'}
+
+
+def reason(result):
+    """why it was decided so; for a result with a report in plain words"""
+    why = result.get('why', '')
+    if not result.get('report'):
+        return sentence(why)
+    who = result.get('called', 'The model')
+    plain = REASONS.get(why)
+    return (plain % who if '%s' in plain else plain) if plain else sentence(why.replace('the model saw', who + ' saw').replace('the tool says', 'the classifier says'))
+
+
+def headings(result):
+    """the parts of a report and what stands above each"""
+    return (('findings', 'What %s sees in the image' % result.get('called', 'the model').replace('The ', 'the ', 1)), ('measured', 'What the classifier measured'),
+            ('assessment', 'Both together'), ('next_step', 'Next step'))
+
+
+def report_part(result):
+    """the report of a result in HTML; '' where there is none. A part the program had to write says so, and why"""
+    if not result.get('report'):
+        return ''
+    e, who, out = html.escape, result.get('called', 'The model'), []
+    for part, heading in headings(result):
+        one = result['report'][part]
+        out.append('<div class="mgt-name">%s</div><p>%s</p>' % (e(heading), e(one['text'])))
+        if one['faults']:
+            out.append('<div class="mgt-note">Written by the program. %s left this part out or it did not pass the check: %s.</div>' % (e(who), e('; '.join(one['faults']))))
+    out.append('<div class="mgt-note">%s is a language model. It can overlook a lesion, or see one that is not there. No doctor has checked this report.</div>' % e(who))
+    return '<div class="mgt-finding mgt-report"><div class="mgt-status"><span>Report</span></div>%s</div>' % ''.join(out)
 
 
 def result_text(result):
     """the card in plain text, for a terminal"""
-    lines = ['Case %s: %s' % (result.get('case_id', ''), headline(result)), '  %s' % sentence(result.get('why', ''))]
+    lines = ['Case %s: %s' % (result.get('case_id', ''), headline(result)), '  %s' % reason(result)]
+    lines += ['  %s: %s' % (heading, result['report'][part]['text']) for part, heading in headings(result)] if result.get('report') else []
     for f in result['findings']:
         lines.append('  %s: %s. Probability %.3f, %s.' % (f['finding'], WORDS.get(f.get('verdict'), 'No limits'), f['probability'],
                                                       measured(f)[0].lower() + measured(f)[1:]))
         lines.append('    %s' % limits_note(f))
-    if result.get('model') and result['model'].get('reason'):
+    if result.get('model') and result['model'].get('reason') and not result.get('report'):
         lines.append('  The model: %s' % result['model']['reason'])
     return '\n'.join(lines)
 
@@ -153,13 +199,17 @@ def small_copy(image, side=112):
     return copy
 
 
-def thumbnail(image, size=112):
-    """a small copy of the case's image, written into the card itself (nothing is uploaded or linked)"""
+def as_data(image, size=112):
+    """a small copy of an image as an address that holds the picture itself: nothing is uploaded or linked"""
     from .agent import as_image
-    picture = small_copy(as_image(image), size)
     buffer = io.BytesIO()
-    picture.save(buffer, 'PNG')
-    return '<img class="mgt-thumb" alt="The image of the case" src="data:image/png;base64,%s">' % base64.b64encode(buffer.getvalue()).decode('ascii')
+    small_copy(as_image(image), size).save(buffer, 'PNG')
+    return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+
+
+def thumbnail(image, size=112):
+    """a small copy of the case's image, written into the card itself"""
+    return '<img class="mgt-thumb" alt="The image of the case" src="%s">' % as_data(image, size)
 
 
 def result_card(result, image=None, title=None, theme='auto'):
@@ -173,7 +223,7 @@ def result_card(result, image=None, title=None, theme='auto'):
     e, action = html.escape, 'report' if result['action'] == 'report' else 'refer'
     head = '<div class="mgt-head">%s<div><div class="mgt-case">%s</div><div class="mgt-status">%s<span>%s</span></div><div class="mgt-why">%s</div></div></div>' % (
         thumbnail(image) if image is not None else '', e(title or 'Case %s' % result.get('case_id', '')), ICONS[action], e(headline(result)),
-        e(sentence(result.get('why', ''))))
+        e(reason(result)))
     findings = []
     for f in result['findings']:
         findings.append(
@@ -181,12 +231,12 @@ def result_card(result, image=None, title=None, theme='auto'):
             '<div class="mgt-row"><div class="mgt-p">%.3f</div><div class="mgt-note">%s</div></div>%s<div class="mgt-note">%s</div></div>' % (
                 e(f['finding']), e(WORDS.get(f.get('verdict'), 'No limits')), f['probability'], e(measured(f)), track(f), e(limits_note(f))))
     foot = []
-    if result.get('model') and result['model'].get('reason'):
+    if result.get('model') and result['model'].get('reason') and not result.get('report'):       # a report says it at length
         foot.append('<p>The model: %s</p>' % e(result['model']['reason']))
-    foot.append('<p>Research software. Not a medical device.</p>')
+    foot.append('<p>Research software. Not a medical device, and not for a diagnosis.</p>')
     label = '%s. %s' % (title or 'Case %s' % result.get('case_id', ''), headline(result))
     return '<style>%s</style><div class="mgt-card" role="group" aria-label="%s"%s>%s%s<div class="mgt-foot">%s</div></div>' % (
-        STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, ''.join(findings), ''.join(foot))
+        STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, report_part(result) + ''.join(findings), ''.join(foot))
 
 
 
@@ -207,59 +257,93 @@ def conversation(result):
     """The conversation of a case as text, in order. result: of Agent.run, with its 'messages' and 'raw'. One dict per step:
         {'who': 'instructions', 'text'}                     what the model was told before the case
         {'who': 'agent', 'text'}                            what it was asked
-        {'who': 'model', 'turn', 'reasoning', 'text', 'calls': [{'name', 'arguments'}], 'raw'}       one turn of the model
+        {'who': 'model', 'turn', 'does', 'reasoning', 'text', 'calls': [{'name', 'arguments'}], 'raw'}       one turn of the model
         {'who': 'tool', 'name', 'answer'}                   what a tool answered it
+    'does' says what the turn is for: 'look' (before any tool has spoken), 'ask' (it calls a tool), 'decide', 'report', or 'write'.
     'raw' is the turn word for word, as the model wrote it. 'reasoning' is as it was handed back to the model: empty for
     an agent with hand_back_reasoning=False (it stands in 'raw' all the same).
     The image is not in it: where the model was shown it, the text says so and no more."""
-    steps, raw, turn = [], list(result.get('raw') or []), 0
+    steps, raw, turn, asked = [], list(result.get('raw') or []), 0, None
     for m in result['messages']:
         if m['role'] == 'assistant':
             turn += 1
-            steps.append(dict(who='model', turn=turn, reasoning=m.get('reasoning') or '', text=m.get('content') or '',
-                              calls=[dict(name=c['function']['name'], arguments=c['function']['arguments']) for c in m.get('tool_calls') or []],
+            calls = [dict(name=c['function']['name'], arguments=c['function']['arguments']) for c in m.get('tool_calls') or []]
+            does = 'decide' if any(c['name'] == 'submit_decision' for c in calls) else 'ask' if calls else asked or 'write'
+            steps.append(dict(who='model', turn=turn, does=does, reasoning=m.get('reasoning') or '', text=m.get('content') or '', calls=calls,
                               raw=raw[turn - 1] if turn <= len(raw) else ''))
         elif m['role'] == 'tool':
             steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))
         else:
             parts = [m['content']] if isinstance(m['content'], str) else [c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']]
             steps.append(dict(who='instructions' if m['role'] == 'system' else 'agent', text='\n'.join(parts)))
+            asked = 'look' if m['content'] == R.SYSTEM or asked == 'look' and turn == 0 else 'report' if parts[-1].startswith(R.REPORT.split('\n')[0]) else None
     return steps
+
+
+DOES = {'look': '%s looks at the image, before it knows any number', 'ask': '%s asks the classifier', 'decide': '%s weighs both and decides',
+        'report': '%s writes the report', 'write': '%s writes'}
+STAGES = ('%s is looking at the image', 'The classifier is reading the image', '%s is weighing what it saw against the classifier', '%s is writing the report')
+
+
+def stage(steps, called='The model'):
+    """Where an agent that writes reports is, from what was said so far: 'Step 2 of 4: ...'"""
+    done = {s.get('does') for s in steps} | {'answer' for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision'}
+    n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0
+    return 'Step %d of %d: %s.' % (n + 1, len(STAGES), STAGES[n] % called if '%s' in STAGES[n] else STAGES[n])
 
 
 def as_json(value):
     return json.dumps(value, indent=1, ensure_ascii=False, default=str)
 
 
-def conversation_card(steps, theme='auto'):
-    """`conversation(result)` as a card in HTML, to stand under the result card: every turn of the model in full (its
-    reasoning, its text, its calls), what each tool answered, and what the model was asked. The instructions and each
-    turn word for word are there too, folded. Every word of the model and of a tool is written as text, never as HTML."""
+def answered(answer):
+    """the numbers of a tool's answer in a line for each finding; '' where it has none"""
+    lines = []
+    for f in answer.get('findings') or [] if isinstance(answer, dict) else []:
+        interval = next((k for k in f if k.startswith('interval_')), None)
+        lines.append('%s: probability %.3f' % (f['finding'], f['probability']) + (', variance %s' % R.number(f['variance']) if 'variance' in f else '')
+                     + (', %s %% interval %.3f to %.3f' % (interval.split('_')[1], *f[interval]) if interval else ''))
+    return '\n'.join(lines)
+
+
+def conversation_card(steps, theme='auto', called='The model'):
+    """`conversation(result)` as a card in HTML, to stand under the result card: how the result came about, step by step, each
+    under a name that says what happens in it. What the model saw, what the classifier answered and what was decided can be read at
+    once; its reasoning, what it was asked, the instructions and every turn word for word are there too, folded. Every word of the
+    model and of a tool is written as text, never as HTML. called: the name a reader knows the model by"""
     if theme not in ('auto', 'light', 'dark'):
         raise ValueError("theme: 'auto', 'light' or 'dark', got %r" % (theme,))
     e = html.escape
     words = lambda text, code: '<div class="mgt-words%s">%s</div>' % (' mgt-code' if code else '', e(text))       # noqa: E731
     part = lambda label, text, code=False: '<div class="mgt-part">%s</div>%s' % (e(label), words(text, code))       # noqa: E731
     fold = lambda label, text, code=False: '<details><summary>%s</summary>%s</details>' % (e(label), words(text, code))       # noqa: E731
-    turns = []
+    turns, told, n = [], [], 0
     for s in steps:
-        if s['who'] == 'instructions':
-            inner = fold('The instructions to the model', s['text'])
-        elif s['who'] == 'agent':
-            inner = '<div class="mgt-name">Asked</div>' + part('The agent', s['text'])
-        elif s['who'] == 'tool':
-            inner = '<div class="mgt-name">%s answered</div>' % e(s['name']) + part('The tool', as_json(s['answer']), True)
+        if s['who'] in ('instructions', 'agent'):                                # what it was told stands folded in the step it was told for
+            told.append(fold('The instructions' if s['who'] == 'instructions' else 'What it was asked', s['text']))
+            continue
+        if s['who'] == 'tool' and s['name'] == 'submit_decision':
+            if 'error' in s['answer']:
+                turns.append('<div class="mgt-turn"><div class="mgt-name">The decision was not taken</div>%s</div>' % words(s['answer']['error'], False))
+            continue
+        n += 1
+        if s['who'] == 'tool':
+            title, said = 'The classifier answers', [words(answered(s['answer']) or as_json(s['answer']), not answered(s['answer']))]
+            said += [fold('The answer of %s in full' % s['name'], as_json(s['answer']), True)]
         else:
-            said = [part('Reasoning', s['reasoning'])] if s['reasoning'] else []
-            said += [part('Text', s['text'])] if s['text'] else []
-            said += [part('Calls %s' % c['name'], as_json(c['arguments']), True) for c in s['calls']]
-            said += [] if said else ['<div class="mgt-part">No text and no call.</div>']
+            title, said = DOES[s.get('does') or 'write'] % called, []
+            said += [words(s['text'], False)] if s['text'] and s.get('does') != 'report' else []         # the report stands above
+            said += [words('Certain enough. ' * (a.get('action') == 'final_diagnosis') + 'A doctor should read it. ' * (a.get('action') == 'doctor_reads') + str(a.get('reason', '')), False)
+                     for a in [c['arguments'] for c in s['calls'] if c['name'] == 'submit_decision'] if isinstance(a, dict)]
+            said += [] if s['text'] or s['calls'] else ['<div class="mgt-part">No text and no call.</div>']
+            said += [fold('Its reasoning', s['reasoning'])] if s['reasoning'] else []
+            said, told = said + told, []
             said += [fold('Word for word', s['raw'], True)] if s['raw'] else []
-            inner = '<div class="mgt-name">The model, turn %d</div>' % s['turn'] + ''.join(said)
-        turns.append('<div class="mgt-turn">%s</div>' % inner)
-    head = ('<div class="mgt-head"><div><div class="mgt-case">The conversation</div><div class="mgt-status"><span>What the model wrote</span></div>'
-            '<div class="mgt-why">Every turn of the model, and what it was told. What goes out is the decision of the guard.</div></div></div>')
-    return '<style>%s</style><div class="mgt-card" role="group" aria-label="What the model wrote"%s>%s%s</div>' % (
+        turns.append('<div class="mgt-turn"><div class="mgt-name">%d. %s</div>%s</div>' % (n, e(title), ''.join(said)))
+    turns += ['<div class="mgt-turn">%s</div>' % ''.join(told)] if told else []
+    head = ('<div class="mgt-head"><div><div class="mgt-case">Step by step</div><div class="mgt-status"><span>How this came about</span></div>'
+            '<div class="mgt-why">What goes out is decided by a fixed rule: %s can send an image to a doctor, never keep it from one.</div></div></div>' % e(called[:1].lower() + called[1:] if called.startswith('The ') else called))
+    return '<style>%s</style><div class="mgt-card" role="group" aria-label="How this came about"%s>%s%s</div>' % (
         STYLE + TALK_STYLE, '' if theme == 'auto' else ' data-theme="%s"' % theme, head, ''.join(turns))
 
 
