@@ -18,6 +18,7 @@ Where the image goes. From the phone to this machine; online, through Cloudflare
 see it; with --llm server, on to the server you named. The page says so before an image is chosen. Here it is held in
 memory, never written to a file, and dropped when it has been read; a small copy for the result card and the
 conversation as text stay until the case is forgotten: an hour after it was read, online an hour after its image came.
+Where a tool marked lesions (segment.py), the picture with its marks stays as long, for the result card.
 
 Who can use it. Whoever has the address, of those who can reach it: the key in it is the only lock, and online it is a
 longer one. A result is at an address of its own, which only the phone that sent the image is told.
@@ -176,7 +177,8 @@ class Cases:
                 return page(label, notice('The image could not be read', case['error'], label, case['thumb']) + another), True
             before = sum(1 for c in self.cases.values() if c['image'] is not None and c['began'] <= case['began']) - 1
             text = self.starting if self.starting else '%d image%s before this one. ' % (before, '' if before == 1 else 's') if before > 0 else (
-                stage(case['said'] or [], self.called) + ' ' if self.agent.report and case['started'] is not None else 'The model is at work on this image. ')
+                stage(case['said'] or [], self.called, marking=bool(getattr(self.agent, 'first', None))) + ' ' if self.agent.report and case['started'] is not None else (
+                    'The model is at work on this image. '))
             if case['started'] is not None:                                      # a turn can take a minute: a page that does not move looks stuck
                 text += '%d s so far. ' % (self.clock() - case['started'])
             return page(label, notice('Reading the image', text + 'This page shows the result when it is there.', label, case['thumb'])

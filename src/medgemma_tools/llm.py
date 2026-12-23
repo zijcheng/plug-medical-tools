@@ -271,6 +271,17 @@ def follow_the_tools(answers):
     return dict(action='final_diagnosis', findings_present=present, findings_absent=absent, reason='Probabilities: ' + '; '.join(quoted) + '.')
 
 
+SEES = 'This stand-in looks at no image.\nLESION: none'
+
+
+def takes_the_marks(answers):
+    """What a model says it sees that takes every mark it was told of for a lesion: one line each, 'clear' where the tool calls the
+    mark certain. answers: what the marking tools answered. None where they marked nothing."""
+    lines = ['LESION: %s | %s | %s' % (one['kind'], m['place'], 'clear' if m.get('certain') else 'possible')
+             for answer in answers for one in answer.get('marked') or [] for m in one['largest']]
+    return 'This stand-in looks at no image: it takes over what the tool marked.\n' + '\n'.join(lines) if lines else None
+
+
 class MockLLM:
     """A stand-in for the language model that needs no GPU and no download: it calls every tool, then hands in the
     decision `decide` makes of the tools' answers (default: follow_the_tools). It writes its turns in MedGemma's own
@@ -278,10 +289,11 @@ class MockLLM:
 
         MockLLM()                                     an obedient model
         MockLLM(decide=lambda answers: {...})         any other: e.g. one that reports everything as absent, to watch the guard
-        MockLLM(sees='LESION: scar | centre | clear') what it says it saw in the image, for an agent that writes reports"""
+        MockLLM(sees='LESION: scar | centre | clear') what it says it saw in the image, for an agent that writes reports
+    Left to itself it says it saw no lesion; after a tool that marks lesions, those the tool told it of (takes_the_marks)."""
     called = 'The stand-in for MedGemma'
 
-    def __init__(self, decide=follow_the_tools, sees='This stand-in looks at no image.\nLESION: none'):
+    def __init__(self, decide=follow_the_tools, sees=None):
         self.decide, self.sees = decide, sees
 
     def describe(self):
@@ -305,8 +317,10 @@ class MockLLM:
 
     def say(self, messages):
         """what it `sees`, and at the end a report in the form that is asked for, which leaves the words to the program"""
-        first = not any(m['role'] == 'assistant' for m in messages)
-        return parse_output(self.sees if first else 'FINDINGS:\nMEASURED:\nASSESSMENT:')
+        first = not any(m['role'] == 'assistant' and not m.get('tool_calls') for m in messages)        # a turn that called a marking tool is no turn in words
+        marked = [json.loads(m['content']) for m in messages if m['role'] == 'tool' and 'error' not in json.loads(m['content'])]
+        sees = self.sees if self.sees is not None else takes_the_marks(marked) or SEES
+        return parse_output(sees if first else 'FINDINGS:\nMEASURED:\nASSESSMENT:')
 
 
 class ScriptedLLM:

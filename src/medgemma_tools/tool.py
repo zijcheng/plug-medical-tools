@@ -37,6 +37,8 @@ class MedicalTool:
         name, description    how the language model sees the tool (the name must be a plain function name)
         modality             what a case is, in words: 'chest radiograph'
         findings             the yes/no findings it answers; [] for a tool that only informs (image quality, a measurement)
+        first                True: a tool that shows where to look (segment.py). The model calls it before the others, and is
+                             shown the picture its `read(case)` returns before any other tool speaks
         validated            True if its verdicts come from limits set by `calibrate`
         run(case)            -> (what the model is told: a dict that json can write,
                                  {finding: 'absent' | 'present' | 'refer' | None})
@@ -45,6 +47,7 @@ class MedicalTool:
     modality = 'image'
     findings = ()
     validated = False
+    first = False
 
     def schema(self):
         """the tool as the language model is shown it"""

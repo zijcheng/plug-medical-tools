@@ -1,6 +1,8 @@
 """The crop of a fundus photograph to its round field, as AutoMorph's step M0 makes it.
 
     field(pixels)       8-bit pixels [height, width, 3] -> [side, side, 3], black around the field
+    place(pixels)       where that square lies in the photograph: what `field` cuts, as numbers
+    cut(array, place)   any array of the photograph's height and width (the photograph, a mask of lesions) cut the same way
 
 THIS FILE IS FOR NON-COMMERCIAL USE ONLY. The rest of the repository is under the MIT licence; this file is under
 CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/), because its steps and their numbers come from
@@ -55,4 +57,37 @@ def field(pixels):
     out = np.zeros((side, side, 3), np.uint8)
     top, left = (side - height) // 2, (side - width) // 2
     out[top:top + height, left:left + width] = pixels
+    return out
+
+
+def place(pixels):
+    """Where `field` cuts: {'disc': (column, row, radius) of the round field or None, 'top', 'left', 'height', 'width': the
+    part of the photograph that is kept, 'side': the side of the square it is put into, 'pad_top', 'pad_left': where in the
+    square it lies}. The square's upper left corner is at row top - pad_top, column left - pad_left of the photograph."""
+    pixels = np.ascontiguousarray(pixels)
+    mask = bright_part(cv2.normalize(cv2.cvtColor(pixels, cv2.COLOR_RGB2GRAY), None, 0, 255, cv2.NORM_MINMAX))
+    found = circle(mask)
+    height, width = pixels.shape[:2]
+    top, left, disc = 0, 0, None
+    if found:
+        row, column, radius = found
+        disc = (int(column), int(row), int(radius))
+        top, left = max(0, int(row - radius)), max(0, int(column - radius))
+        height, width = min(height, top + 2 * radius) - top, min(width, left + 2 * radius) - left
+    side = max(height, width)
+    return dict(disc=disc, top=top, left=left, height=int(height), width=int(width), side=int(side), pad_top=int(side - height) // 2, pad_left=int(side - width) // 2)
+
+
+def cut(array, where):
+    """[height, width] or [height, width, c] of the photograph -> [side, side(, c)]: what `field` does to the photograph, done
+    to any array that lies on it. Zero outside the round field and around the part that is kept. cut(pixels, place(pixels))
+    is field(pixels)."""
+    a = np.ascontiguousarray(array)
+    if where['disc'] is not None:
+        column, row, radius = where['disc']
+        disc = cv2.circle(np.zeros(a.shape[:2], np.uint8), (column, row), radius, 1, -1)
+        a = a * (disc[:, :, None] if a.ndim == 3 else disc).astype(a.dtype)
+    a = a[where['top']:where['top'] + where['height'], where['left']:where['left'] + where['width']]
+    out = np.zeros((where['side'], where['side']) + a.shape[2:], a.dtype)
+    out[where['pad_top']:where['pad_top'] + a.shape[0], where['pad_left']:where['pad_left'] + a.shape[1]] = a
     return out

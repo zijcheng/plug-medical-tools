@@ -7,7 +7,8 @@ The classifier and its validated rule as a web app: the phone runs the network i
 needs neither a network nor your machine. Nothing is taken from an app store. MedGemma 2 is not part of it (it is too
 large for a phone's browser): the validated rule alone decides, so a case is reported only when every finding is inside
 its limits, and every other case is referred to a doctor. What MedGemma 2 writes about a case is on the page of
-`medgemma-tools phone`, [above](phone.md).
+`medgemma-tools phone`, [above](phone.md). A tool that marks lesions is no part of it either: its marks are for a model that
+looks at them, and `medgemma-tools offline` says so to its card.
 
 ```bash
 pip install -e ".[offline]"

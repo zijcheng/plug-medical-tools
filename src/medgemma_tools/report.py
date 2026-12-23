@@ -18,6 +18,13 @@ taken before there is a number, and are kept as they were written. Two things fo
 A part of the report that breaks this is replaced by one the program writes, and says so.
 
 What to look for comes from the tools: `signs`, `questions` and `mild` of a ClassifierTool or its card.
+
+With a tool that marks where lesions are (segment.py) the order begins one step earlier:
+    0  the model calls the marking tool; the program shows it the image again, with the marks drawn in
+    1  it looks at the marked places and at the rest of the image, and notes what IT sees there, mark or no mark
+The notes are then no longer those of an eye that knows nothing: the marks pull it, as a number would. That is the purpose (the
+model is shown where to look), and the price: a mark on nothing can be taken over into the notes. The classifier's number still
+comes after the notes, and the two rules above hold as before.
 """
 import re
 
@@ -32,6 +39,28 @@ Then write one line for each lesion, in this form:
 LESION: name | place in the image | clear or possible
 Names to use: %(names)s, other.
 If nothing looks different from a healthy one, write: LESION: none"""
+
+# With a marking tool: the first thing the model is asked, in the conversation about the image, and what it is told if it does not call
+MARK_FIRST = 'Case %(case)s: one %(modality)s. Before you describe it, call %(tools)s: it marks the places where it finds lesions.'
+MARK_AGAIN = 'Call %s first.'
+
+# ... and the look itself, at the picture with the marks
+LOOK_MARKED = """This is the same image again. A line is drawn round every place that the tool marked: %(legend)s.%(broken)s
+The tool overlooks lesions, and it marks things that are none. Look at each marked place, and at the rest of the image.
+First describe what you see%(questions)s
+Say where in the image it is: upper left, above the centre, lower right and so on.
+Then write one line for each lesion that YOU see, in this form:
+LESION: name | place in the image | clear or possible
+Names to use: %(names)s, other.
+Leave out a marked place where you see no lesion. If nothing looks different from a healthy one, write: LESION: none"""
+BROKEN = ' A broken line: the tool is not certain of that mark.'
+
+# ... and what the conversation of the tools and the decision is told about the second image it is shown
+SHOWN = 'The second image is the same one with the marks of %(tool)s drawn in (%(legend)s). It marked %(marked)s.'
+# ... or that there is none: a tool that marked nothing draws no picture
+NOTHING = '%s marked nothing in this image. It overlooks lesions: that alone does not show that there are none.'
+# ... or that it marked something and drew no picture (it reads another field of the case than the image the model is shown)
+UNSHOWN = '%(tool)s marked %(marked)s. There is no picture of its marks.'
 
 # The instructions for the tools and the decision, in place of those of agent.py: the tools' answers are weighed against the image
 WEIGH = """You read medical images for a doctor, together with examination tools. Each tool reads the same image by itself and answers with a probability (the mean over the passes of its network) and with how uncertain it is (their variance and interval).
@@ -66,27 +95,85 @@ def to_look_for(tools):
     """(signs {name: how it looks}, questions, mild signs) of the tools together; without signs of its own a tool's findings are looked for"""
     signs, questions, mild = {}, [], set()
     for tool in tools:
-        signs.update(getattr(tool, 'signs', None) or {finding: '' for finding in tool.findings})
+        for name, how in (getattr(tool, 'signs', None) or {finding: '' for finding in tool.findings}).items():
+            signs[name] = how or signs.get(name, '')             # two tools may name a sign: the one that says how it looks is heard
         questions += [q for q in getattr(tool, 'questions', None) or [] if q not in questions]
         mild |= set(getattr(tool, 'mild', None) or [])
     return signs, questions, mild
 
 
-def look(modality, signs, questions):
-    """what the model is asked about the image before any tool has spoken"""
+def look(modality, signs, questions, marking=()):
+    """what the model is asked about the image before any tool has spoken; marking: the tools whose marks it is shown in it (it
+    then looks at the picture with the marks, after those tools and before every other)"""
     asked = ', one sentence for each of these questions:\n' + '\n'.join('%d. %s' % (n, q) for n, q in enumerate(questions, 1)) if questions else (
         ' in two to four sentences: what is there, and what a healthy one would not show.')
-    return LOOK % dict(modality=modality, questions=asked, names=', '.join('%s (%s)' % (name, how) if how else name for name, how in signs.items()))
+    names = ', '.join('%s (%s)' % (name, how) if how else name for name, how in signs.items())
+    if marking:
+        return LOOK_MARKED % dict(legend='; '.join(tool.legend() for tool in marking), questions=asked, names=names,
+                                  broken=BROKEN if any(getattr(tool, 'limits', None) for tool in marking) else '')
+    return LOOK % dict(modality=modality, questions=asked, names=names)
 
 
-def again(seen):
-    """how the case is put to the model once it has looked: its own notes, and what to do"""
+def counted(answer):
+    """what a marking tool marked, in a few words: 'haemorrhages in 12 places (9 certain) and hard exudates in 1 place', or 'nothing'"""
+    said = ['%s in %d place%s' % (one['kind'], one['marks'], '' if one['marks'] == 1 else 's') + (' (%d certain)' % one['certain'] if 'certain' in one else '')
+            for one in answer.get('marked') or []]
+    return listed(said) if said else 'nothing'
+
+
+def shown(tool, answer):
+    """one sentence about the picture with a tool's marks, for the conversation that did not see the tool answer"""
+    return SHOWN % dict(tool=tool.name, legend=tool.legend(), marked=counted(answer))
+
+
+def unshown(tool, answer):
+    """... and the sentence for a tool that marked something without a picture"""
+    return UNSHOWN % dict(tool=tool.name, marked=counted(answer))
+
+
+def quoted(answer):
+    """What a report may quote of a marking tool's answer, however deep it stands there: (shares, counts, levels).
+        shares   parts of a whole, as fractions: every number with a point (a probability, an end of an interval), a value whose
+                 name ends in _percent (divided by 100: it is a percentage already), and a percentage that stands in a sentence of
+                 the answer ('at most 5 % had ...')
+        counts   whole numbers: how many marks, how many of them certain. No percentages: 34 marks are not 34 %
+        levels   of the intervals, in per cent: the 95 of 'interval_95'"""
+    shares, counts, levels = [], [], []
+
+    def take(value, name=''):
+        if isinstance(value, bool) or value is None:
+            return
+        if isinstance(value, (int, float)):
+            if name.endswith('_percent'):
+                shares.append(value / 100)
+            else:
+                (shares if isinstance(value, float) else counts).append(value)
+        elif isinstance(value, str):
+            for x, _, percent in numbers(value):
+                (shares if percent or not float(x).is_integer() else counts).append(x / 100 if percent else x)
+        elif isinstance(value, dict):
+            for key, one in value.items():
+                level = re.fullmatch(r'interval_(\d+)', str(key))
+                if level:
+                    levels.append(int(level.group(1)))
+                take(one, str(key))
+        elif isinstance(value, (list, tuple)):
+            for one in value:
+                take(one, name)
+    take(answer)
+    return shares, counts, levels
+
+
+def again(seen, marked=False):
+    """how the case is put to the model once it has looked: its own notes, and what to do. marked: it looked at the marks of a tool,
+    so one tool had spoken"""
+    before = 'Before any other tool spoke' if marked else 'Before any tool spoke'
     if seen is None:
         return 'You have looked at it before, but left no list of lesions. Examine it and hand in your decision.'
     if not seen:
-        return 'Before any tool spoke you saw no lesion in it. Examine it and hand in your decision.'
-    return 'Before any tool spoke you noted in it:\n%s\nExamine it and hand in your decision.' % '\n'.join(
-        '- %s there: %s%s' % ('clearly' if s['clear'] else 'possibly', s['sign'], ', ' + s['place'] if s['place'] else '') for s in seen)       # "clear" alone was read as "not there"
+        return '%s you saw no lesion in it. Examine it and hand in your decision.' % before
+    return '%s you noted in it:\n%s\nExamine it and hand in your decision.' % (before, '\n'.join(
+        '- %s there: %s%s' % ('clearly' if s['clear'] else 'possibly', s['sign'], ', ' + s['place'] if s['place'] else '') for s in seen))       # "clear" alone was read as "not there"
 
 
 LINE = re.compile(r'^\W*LESIONS?\W*:(.*)$', re.I | re.M)
@@ -215,20 +302,30 @@ def parts_of(text):
 
 
 def numbers(text):
-    """the numbers of a text as (value, how far it may be off by rounding, whether it is a percentage)"""
-    out = []
-    for digits, power, percent in re.findall(r'(?<![\w.])(\d+(?:\.\d+)?)(?:e(-?\d+))?\s*(%|per ?cent)?', text.replace('−', '-'), re.I):
+    """the numbers of a text as (value, how far it may be off by rounding, whether it is a percentage). The sign of a range counts
+    for both of its numbers: '89 to 91 %'"""
+    text = text.replace('−', '-')
+    found = list(re.finditer(r'(?<![\w.])(\d+(?:\.\d+)?)(?:e(-?\d+))?\s*(%|per ?cent)?', text, re.I))
+    out, percent = [], False
+    for i in range(len(found) - 1, -1, -1):                                  # from the last number, so that the sign reaches the first of a range
+        digits, power, sign = found[i].groups()
+        percent = bool(sign) or (percent and bool(re.fullmatch(r'(?:-|–|—|to|and|or)\s*', text[found[i].end():found[i + 1].start()], re.I)))
         scale = 10.0 ** int(power or 0)
-        out.append((float(digits) * scale, 0.5 * scale * 10.0 ** -len(digits.partition('.')[2]) + 1e-12, bool(percent)))
-    return out
+        out.append((float(digits) * scale, 0.5 * scale * 10.0 ** -len(digits.partition('.')[2]) + 1e-12, percent))
+    return out[::-1]
 
 
-def unmeasured(text, findings):
-    """the numbers of the text that no tool gave, as far as rounding goes"""
+def unmeasured(text, findings, also=None):
+    """the numbers of the text that no tool gave, as far as rounding goes; also: what a marking tool told (`quoted`). A share may
+    be written as it is or as a percentage, a count of marks only without a per cent sign. A whole number without the sign is
+    read as a count, not as a percentage: 2 places are not the 2 % of the image"""
+    shares, counts, levels = also or ((), (), ())
     given = [v for f in findings for v in [f['probability'], f.get('variance'), f.get('deviation')] + list(f.get('interval') or []) + list(f.get('limits') or []) if v is not None]
-    whole = [f['level'] for f in findings if f.get('level')] + [f['passes'] for f in findings if f.get('passes')]
+    given += list(shares)
+    whole = [f['level'] for f in findings if f.get('level')] + [f['passes'] for f in findings if f.get('passes')] + list(levels)
     return [('%g' % x) + (' %' if percent else '') for x, off, percent in numbers(text)
-            if not any(abs(x - 100 * v) <= off for v in given) and not (not percent and any(abs(x - v) <= off for v in given)) and x not in whole]
+            if not ((percent or off < 0.5) and any(abs(x - 100 * v) <= off for v in given)) and not (not percent and any(abs(x - v) <= off for v in given)) and x not in whole
+            and (percent or x not in counts)]
 
 
 def sentences(text):
@@ -241,14 +338,14 @@ def names_in(text, signs):
     return [name for name in signs if any(' %s ' % one in said for one in {plain(name)} | {plain(n) for n in name.split(' or ')})]
 
 
-def faults(part, text, seen, findings, signs):
-    """what is wrong with one part of the report, in words; [] if nothing is"""
+def faults(part, text, seen, findings, signs, also=None):
+    """what is wrong with one part of the report, in words; [] if nothing is. also: the numbers of the marks, which it may quote (`quoted`)"""
     if part != 'findings' and any(f.get('unlike') for f in findings):            # whatever it makes of the number, there is nothing to be made of it
         return ['the number says nothing about an image like this one']
     if len(text.split()) < 2:                                                    # it now and then writes "none", and nothing else
         return ['it is one word' if text else 'it is missing']
     said, known = [], [s['sign'] for s in seen or []]
-    said += ['a number that was not measured: %s' % n for n in unmeasured(text, findings)]
+    said += ['a number that was not measured: %s' % n for n in unmeasured(text, findings, also)]
     said += ['a lesion that was not noted: %s' % name for name in names_in(text, signs) if name not in known]
     said += ['"%s"' % m.group(0) for m in [re.search(NEVER, text, re.I)] if m]
     if part == 'findings':
@@ -265,7 +362,8 @@ def checked(text, result, signs, mild=()):
     seen, findings, who = result.get('seen'), result['findings'], result.get('called', 'The model')
     own = dict(findings=noted(seen, who), measured=measured(findings), assessment=together(seen, findings, result['verdicts'], mild, who))
     said, out = parts_of(text), {}
+    also = quoted([answer for name, answer in (result.get('tool_answers') or {}).items() if name in (result.get('marks') or {})])
     for part in PARTS:
-        wrong = faults(part, said[part], seen, findings, signs)
+        wrong = faults(part, said[part], seen, findings, signs, also)
         out[part] = dict(text=own[part] if wrong else said[part], by='program' if wrong else 'model', faults=wrong)
     return dict(out, next_step=dict(text=next_step(result), by='program', faults=[]))

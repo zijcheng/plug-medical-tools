@@ -9,6 +9,8 @@ for program in python medgemma-tools curl llama-server cloudflared; do
     command -v "$program" >/dev/null || { echo "The program $program is not found. Line 5 of this script says what it needs; is the Python environment active?" >&2; exit 1; }
 done
 [ -f examples/fundus/tool.limits.json ] || python examples/fundus/limits.py || exit 1
+marks=                                                           # the network that marks where the lesions are, where its weights are:
+[ -f "$FUNDUS_DR/lesions.pt" ] && marks="--tool examples/fundus/lesions.yaml"     # MedGemma is shown its marks before the classifier gives a number
 
 echo "Starting MedGemma 2 ..."
 port=$(python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1       # one that is free
@@ -24,7 +26,7 @@ until curl -s --noproxy '*' -m 5 "http://127.0.0.1:$port/health" | grep -q '"ok"
 done
 command -v caffeinate >/dev/null && caffeinate -i -w $$ &         # a Mac stays awake as long as this runs and its lid is open
 
-medgemma-tools phone --tool examples/fundus/tool.yaml --require-validated --second-try --online \
+medgemma-tools phone $marks --tool examples/fundus/tool.yaml --require-validated --second-try --online \
     --llm server --url "http://127.0.0.1:$port/v1" --model medgemma-2-E4B-it "$@" &
 page=$!
 while kill -0 "$page" 2>/dev/null; do                            # beside this script, not in front of it: it can then watch both and be stopped itself

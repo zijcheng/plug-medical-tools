@@ -182,7 +182,8 @@ def test_the_words_of_the_program_name_the_reader_and_the_classifier():
 
 
 def test_a_part_that_is_right_is_left_as_it_was_written():
-    for words in ('The probability is 90.2 % (variance 0.0002, 95 % interval 89.2 % to 91.1 %).', 'Probability 0.9, interval 0.89 to 0.91.', 'About 90 percent.'):
+    for words in ('The probability is 90.2 % (variance 0.0002, 95 % interval 89.2 % to 91.1 %).', 'Probability 0.9, interval 0.89 to 0.91.', 'About 90 percent.',
+                  'About 90 %, between 89 and 91 %.'):
         assert R.faults('measured', words, [], run([SEES, WRITES])[0]['findings'], SIGNS) == [], words
     assert R.faults('assessment', 'There are no cotton-wool spots. The yellow hard exudates fit.', [dict(sign='hard exudates', place='', clear=True)], [], SIGNS) == []
 

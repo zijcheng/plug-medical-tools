@@ -1,0 +1,27 @@
+# The deterministic network that marks where the lesions of diabetic retinopathy are: one pass, so it tells no uncertainty of
+# its weights (lesions.yaml is the Bayesian one, which the app uses). Otherwise as that card.
+# Its weights are not in this repository: README.md beside this card.
+name: mark_retinal_lesions
+description: Marks the places in one colour photograph of the retina where it finds lesions of diabetic retinopathy (microaneurysms, haemorrhages, hard exudates, cotton-wool spots), each with its probability and how certain it is.
+modality: colour fundus photograph
+kinds: [microaneurysms, haemorrhages, hard exudates, cotton-wool spots]     # one per map of the network, in its order
+
+loader: lesions:load                        # module:function, found next to this card (lesions.py)
+checkpoint: ${FUNDUS_DR}/lesions_deterministic.pt      # FUNDUS_DR: the folder of the weights, from the environment
+loader_args: {pos_weight: 10}               # in training a lesion pixel counted 10 times: taken out of the probabilities again
+
+# From which probability a pixel belongs to a mark (cut) and the fewest pixels of a mark (smallest) were chosen on validation
+# photographs, with the limits: they are read from the limits file. A card that names its own takes only limits set with them.
+told: 3                                     # of each kind MedGemma is told the 3 largest marks one by one, and how many there are
+false_mark: 0.05                            # allowed, kind by kind: 5 % of the validation photographs with a 'certain' mark of the kind on no drawn lesion of it
+limits: ${FUNDUS_DR}/lesions_deterministic.limits.json    # of 'certain', by the probability of a mark: they come with the weights
+
+notes: >-                                    # shown on the page of the app: `medgemma-tools app`
+  The marks show where to look. They are no diagnosis: the network that draws them overlooks lesions, and it marks things that are none.
+
+# How each kind looks, for MedGemma, which is to look at the marked places itself
+looks:
+  microaneurysms: tiny red dots
+  haemorrhages: dark red blots or patches of blood
+  hard exudates: bright yellow, sharp edge
+  cotton-wool spots: pale, soft edge

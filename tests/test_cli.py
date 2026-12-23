@@ -278,3 +278,28 @@ def test_known_images_from_a_folder_or_a_table(tmp_path, capsys, monkeypatch):
     (tmp_path / 'empty').mkdir()
     with pytest.raises(SystemExit, match='there is no known image'):
         main(['known', card, '--images', str(tmp_path / 'empty')])
+
+
+def test_the_whole_result_is_printed_with_the_marks_and_without_their_picture(project, tmp_path, capsys):
+    from test_cards import write
+    from test_segment import LOADER, MARKS
+    main(['calibrate', project['card'], '--cases', project['validation']])
+    marks = tmp_path / ('marks_' + tmp_path.name)                            # a folder of its own: the module of its loader is named after it
+    marks.mkdir()
+    capsys.readouterr()
+    main(['run', '--tool', write(marks, MARKS, LOADER), '--tool', project['card'], '--llm', 'mock', '--image', str(tmp_path / 'images' / 'test_5.png'), '--json'])
+    result = json.loads(capsys.readouterr().out)                             # the picture of the marks is an image: it cannot be printed, and is left out
+    assert 'pictures' not in result and [(m['kind'], m['place']) for m in result['marks']['mark_lesions']] == [('haemorrhages', 'above the centre')]
+    shown = [c for m in result['messages'] if isinstance(m['content'], list) for c in m['content'] if c['type'] == 'image']
+    assert shown == [{'type': 'image'}] * 2 and result['action'] == 'report'  # in the conversation: the image, and the image with the marks
+
+
+def test_the_commands_for_classifiers_say_so_to_a_card_that_marks_lesions(tmp_path):
+    from test_cards import write
+    from test_segment import LOADER, MARKS
+    card = write(tmp_path, MARKS, LOADER)
+    for command in (['calibrate', card, '--cases', 'none.csv'], ['known', card, '--images', str(tmp_path)], ['offline', card, '--cases', 'none.csv', '--out', str(tmp_path / 'app')]):
+        with pytest.raises(SystemExit, match='mark_lesions marks lesions: `%s` is for a classifier' % command[0]):
+            main(command)
+    written = sorted(p.suffix for p in tmp_path.iterdir() if p.name != '__pycache__')        # Python may keep the loader's bytecode there
+    assert not (tmp_path / 'app').exists() and written == ['.py', '.yaml']                   # nothing was written

@@ -23,6 +23,7 @@ import pytest
 from PIL import Image
 
 from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, limits_for, png, soon
+from test_segment import classifier, marker
 import medgemma_tools
 from medgemma_tools import ClassifierTool
 from medgemma_tools import mcp_server as M
@@ -250,6 +251,59 @@ def test_claude_is_shown_the_image_only_when_asked_to():
     assert desk.call('classify_mole', {'case_id': case_id})[1] is None and desk.call('classify_lesion', {'case_id': case_id})[1] is None     # once
     assert 'follow it unless the image speaks against it' in desk.instructions() and 'The image comes with the first tool' in desk.instructions()
     assert 'Claude is sent a copy to look at' in desk.page(desk.call('new_case', {})[0]['case_id'])[0]
+
+
+# ------------------------------------------------------------------ a tool that marks where lesions are
+# The marker of test_segment.py: in every image a block of haemorrhage (0.9) and one pixel of hard exudate (0.6). In a photograph of
+# 200 x 100 the line round the block is at columns 85 and 86 of row 30, and nothing is drawn at column 10 of row 90.
+def with_the_image(desk):
+    case_id = desk.call('new_case', {})[0]['case_id']
+    desk.put_image(case_id, png(BRIGHT, size=(200, 100)))
+    return case_id
+
+
+def test_the_marks_come_before_the_classifier_and_stand_on_the_page_of_the_case():
+    desk = M.Desk([classifier(), marker()], 'https://tools.example')         # in any order: the one that marks is asked first
+    assert 'call mark_lesions first, then classify_lesion with this case_id, then submit_decision' in desk.call('new_case', {})[0]['next']
+    case_id = with_the_image(desk)
+    assert desk.call('classify_lesion', {'case_id': case_id}) == ({'error': 'call first: mark_lesions'}, None)
+    answer, shown = desk.call('mark_lesions', {'case_id': case_id})
+    image = Image.open(io.BytesIO(png(BRIGHT, size=(200, 100))))
+    assert answer == marker().read({'id': case_id, 'image': image})['answer'] and shown is None      # word for word what MedGemma is told, and no picture
+    assert [m['kind'] for m in desk.cases[case_id]['marks']['mark_lesions']] == ['haemorrhages', 'hard exudates']
+    assert desk.call('submit_decision', final(case_id, present=['lesion']))[0] == {'error': 'call first: classify_lesion'}
+    assert desk.call('classify_lesion', {'case_id': case_id})[0]['findings'][0]['probability'] == 0.902
+    assert desk.call('mark_lesions', {'case_id': case_id}) == (answer, None)                         # asked again: its first answer
+    out = desk.call('submit_decision', final(case_id, present=['lesion']))[0]
+    assert out['action'] == 'report' and '  mark_lesions marked: haemorrhages: 1 mark; hard exudates: 1 mark' in out['in_words'].splitlines()
+    page, card = desk.page(case_id)[0], desk.card(case_id)
+    assert 'Where the segmentation network marked lesions' in page and 'class="mgt-picture"' in page and '2 marks' in page
+    assert 'Where the segmentation network marked lesions' in card and '2 marks' in card and '<img' not in card      # through Claude go the numbers, no picture
+    assert desk.cases[case_id]['image'] is None and list(desk.cases[case_id]['pictures']) == ['mark_lesions']
+
+
+def test_claude_is_shown_the_image_with_the_marks_only_when_asked_to():
+    desk = M.Desk([marker(), classifier()], show_image=True)
+    case_id = with_the_image(desk)
+    answer, shown = desk.call('mark_lesions', {'case_id': case_id})
+    copy = Image.open(io.BytesIO(shown)).convert('RGB')
+    line, plain = copy.getpixel((85, 30)), copy.getpixel((10, 90))
+    assert copy.size == (200, 100) and line[2] - line[0] > 40 and max(plain) - min(plain) < 12 and min(plain) > 215      # light blue on the grey of the image
+    assert desk.call('classify_lesion', {'case_id': case_id})[1] is None and desk.call('mark_lesions', {'case_id': case_id})[1] is None     # once
+    seeing, blind, without = desk.instructions(), M.Desk([marker(), classifier()]).instructions(), M.Desk(classifier(), show_image=True).instructions()
+    assert '2. Call every examination tool with the case id. Call mark_lesions first: it marks the places where it finds lesions' in seeing
+    assert 'The image comes back with a line round every marked place' in seeing and 'no finding is present because of a mark' in seeing
+    assert 'Call mark_lesions first' in blind and 'The image comes back' not in blind and 'You are not shown the image' in blind
+    assert '2. Call every examination tool with the case id.\n3. ' in without and 'marks' not in without
+
+    desk = M.Desk([marker(cut=0.95), classifier()], show_image=True)         # nothing reaches its cut: nothing is marked
+    case_id = with_the_image(desk)
+    answer, shown = desk.call('mark_lesions', {'case_id': case_id})
+    copy = Image.open(io.BytesIO(shown)).convert('RGB')
+    assert answer['marked'] == [] and max(copy.getpixel((85, 30))) - min(copy.getpixel((85, 30))) < 12              # the image as it is
+    assert desk.call('classify_lesion', {'case_id': case_id})[1] is None
+    desk.call('submit_decision', final(case_id, present=['lesion']))
+    assert 'Nothing marked' in desk.page(case_id)[0] and 'class="mgt-picture"' not in desk.page(case_id)[0]
 
 
 # ------------------------------------------------------------------ the cases

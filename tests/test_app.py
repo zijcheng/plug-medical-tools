@@ -155,6 +155,56 @@ def test_an_example_is_read_from_the_click_to_the_card(home):
     assert I.end_running(home) and app.ended() and not app.failed
 
 
+MARKS = '''name: mark_lesions
+description: Marks the lesions in one image.
+modality: photograph of the skin
+kinds: [spots]
+loader: marks_of_app:load
+notes: Marks of <tests>.
+'''
+
+
+def with_marks(folder, **more):
+    """beside the classifier's card in this folder, the card of a tool that marks a square of 2 x 2 in every image (of 8 x 8 parts)"""
+    (folder / 'lesions.yaml').write_text(MARKS + ''.join('%s: %s\n' % one for one in more.items()), encoding='utf-8')
+    (folder / 'marks_of_app.py').write_text('import numpy as np\n\n\ndef load(*checkpoint):\n    def predict(image):\n        maps = np.zeros((1, 8, 8))\n'
+                                                   '        maps[0, 2:4, 2:4] = 0.9\n        return maps\n    return predict\n', encoding='utf-8')
+
+
+def test_a_classifier_can_bring_a_tool_that_marks_lesions(home):
+    with_marks(home / 'tool')
+    app = Running(home)
+    address = app.address()
+    page = ask(address)[2]
+    assert 'A classifier for &lt;tests&gt;.' in page and 'Marks of &lt;tests&gt;.' in page and 'not installed' not in page
+    case = address[:-len('/%s/' % KEY)] + ask(address + 'example/0', 'PUT', b'')[1]['Location']
+    soon(lambda: 'Reported: lesion' in ask(case)[2])
+    page = ask(case)[2]
+    # the model asked for the marks first, was shown them, and the classifier spoke after it had looked: the page shows the marked image
+    order = [page.index(words) for words in ('Where the segmentation network marked lesions', '1 mark', 'class="mgt-picture"', 'Spots',
+                                             'asks the segmentation network where to look', 'looks at the marked places, before the classifier has given a number', 'asks the classifier')]
+    assert order == sorted(order) and 'Reported: lesion' in page
+    assert I.end_running(home) and app.ended() and not app.failed
+
+
+def test_without_its_weights_the_tool_that_marks_is_left_out_and_the_page_says_so(home):
+    with_marks(home / 'tool', checkpoint='not_there.pt')
+    assert A.marker_of(home / 'tool' / 'tool.yaml') == (None, True)
+    (home / 'tool' / 'not_there.pt').write_bytes(b'')
+    marker, brought = A.marker_of(home / 'tool' / 'tool.yaml')
+    assert marker.name == 'mark_lesions' and brought
+    (home / 'tool' / 'not_there.pt').unlink()
+    app = Running(home)
+    address = app.address()
+    assert A.NO_MARKS in ask(address)[2]
+    case = address[:-len('/%s/' % KEY)] + ask(address + 'example/0', 'PUT', b'')[1]['Location']
+    soon(lambda: 'Reported: lesion' in ask(case)[2])
+    assert 'Reported: lesion' in ask(case)[2] and 'class="mgt-picture"' not in ask(case)[2] and 'segmentation network' not in ask(case)[2]
+    assert I.end_running(home) and app.ended() and not app.failed
+    (home / 'tool' / 'lesions.yaml').unlink()
+    assert A.marker_of(home / 'tool' / 'tool.yaml') == (None, False)
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='on Windows a window stands for the app, not an icon')
 def test_it_ends_with_the_process_of_its_icon(home):
     icon = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
@@ -311,6 +361,58 @@ def test_what_a_card_names_in_the_terminal_is_there_at_the_next_click(home, tmp_
     monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
     A.main(['--tool', str(practice)])
     assert I.read(home / 'settings.json')['environment'] == {} and I.read(home / 'settings.json')['tool'] == str(practice)
+
+
+def test_what_the_card_of_the_marks_names_is_kept_too_and_one_that_cannot_be_used_is_not_taken(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(A, 'home_of', lambda: home)
+    monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
+    mine, before = tmp_path / 'mine', I.read(home / 'settings.json')
+    mine.mkdir()
+    (mine / 'tool.yaml').write_text(CARD, encoding='utf-8')
+    shutil.copy(home / 'tool' / 'brightness_of_app.py', mine)
+    with_marks(mine, checkpoint='${MARKS_OF_MINE}/marks.pt')
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. KeyError: .*MARKS_OF_MINE'):
+        A.main(['--tool', str(mine / 'tool.yaml')])                          # the card of the marks names what this terminal has not set
+    assert I.read(home / 'settings.json') == before
+    monkeypatch.setenv('MARKS_OF_MINE', str(tmp_path / 'weights'))
+    A.main(['--tool', str(mine / 'tool.yaml')])                              # its weights are not there: the classifier is taken, without marks
+    assert I.read(home / 'settings.json')['environment'] == dict(MARKS_OF_MINE=str(tmp_path / 'weights'))
+    (tmp_path / 'weights').mkdir()
+    (tmp_path / 'weights' / 'marks.pt').write_bytes(b'')
+    (mine / 'lesions.yaml').write_text((mine / 'lesions.yaml').read_text(encoding='utf-8').replace('marks_of_app:load', 'no_marks_of_app:load'), encoding='utf-8')
+    (mine / 'no_marks_of_app.py').write_text('def load(checkpoint):\n    raise RuntimeError("these are no weights")\n', encoding='utf-8')
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. RuntimeError: these are no weights'):
+        A.main(['--tool', str(mine / 'tool.yaml')])
+
+
+def test_a_card_the_app_could_not_start_with_is_not_taken(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(A, 'home_of', lambda: home)
+    monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
+    mine, before = tmp_path / 'mine', I.read(home / 'settings.json')
+    mine.mkdir()
+    (mine / 'tool.yaml').write_text(CARD, encoding='utf-8')
+    shutil.copy(home / 'tool' / 'brightness_of_app.py', mine)
+    with_marks(mine)
+    # the card of the marks itself in the place of a classifier's: nothing would decide, and beside itself it would be there twice
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. ValueError: mark_lesions marks lesions, and the app needs the card of a classifier'):
+        A.main(['--tool', str(mine / 'lesions.yaml')])
+    # two tools of one name: an agent refuses them, at every start
+    (mine / 'lesions.yaml').write_text(MARKS.replace('name: mark_lesions', 'name: classify_lesion'), encoding='utf-8')
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. ValueError: every tool needs a name of its own'):
+        A.main(['--tool', str(mine / 'tool.yaml')])
+    # a classifier's card under the name of the marks: it would be asked as a second classifier that nobody named
+    (mine / 'lesions.yaml').write_text(CARD.replace('name: classify_lesion', 'name: classify_other'), encoding='utf-8')
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. ValueError: .*lesions.yaml is no card of a tool that marks lesions'):
+        A.main(['--tool', str(mine / 'tool.yaml')])
+    # a tool that reads another field of a case than its image: the page of the app has nothing else to give it, and would not start
+    with_marks(mine)
+    (mine / 'lesions.yaml').write_text((mine / 'lesions.yaml').read_text(encoding='utf-8').rstrip('\n') + '\ninput: fundus\n', encoding='utf-8')
+    with pytest.raises(SystemExit, match='cannot be used, and nothing has been changed. ValueError: a case of the app is an image; these tools read another field of the case: mark_lesions'):
+        A.main(['--tool', str(mine / 'tool.yaml')])
+    assert I.read(home / 'settings.json') == before
+    with_marks(mine)
+    A.main(['--tool', str(mine / 'tool.yaml')])                              # the pair as it is meant
+    assert I.read(home / 'settings.json')['tool'] == str(mine / 'tool.yaml') and [tool.name for tool in A.tools_of(mine / 'tool.yaml')[0]] == ['mark_lesions', 'classify_lesion']
 
 
 def test_a_full_disk_leaves_no_medgemma_behind(home, monkeypatch):
