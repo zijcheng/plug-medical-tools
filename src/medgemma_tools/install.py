@@ -519,11 +519,23 @@ def make_practice(home, python, again=True):
     return card
 
 
+def signed_in(home, uv):
+    """The hf command if this user is already signed in to Hugging Face; None otherwise (never prompts)"""
+    hf, how = [str(uv), 'tool', 'run', '--quiet', '--python', PYTHON, '--from', HF, 'hf'], dict(env=clean(home))
+    try:
+        if subprocess.run(hf + ['auth', 'whoami'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how).returncode == 0:
+            return hf
+    except OSError:
+        pass
+    return None
+
+
 def sign_in(home, uv):
     """To Hugging Face, unless this user is signed in: it shows a code and opens the browser. The sign-in is kept where that program keeps it"""
+    found = signed_in(home, uv)
+    if found is not None:
+        return found
     hf, how = [str(uv), 'tool', 'run', '--quiet', '--python', PYTHON, '--from', HF, 'hf'], dict(env=clean(home))
-    if subprocess.run(hf + ['auth', 'whoami'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how).returncode == 0:
-        return hf
     print('The weights of this classifier are not public. Sign in to Hugging Face with an account that may read them.', flush=True)
     try:
         keys = open('CONIN$' if os.name == 'nt' else '/dev/tty', encoding='utf-8')      # the first script comes in where the keys would
@@ -836,18 +848,41 @@ def install(home, eye=None, anyway=False):
     with one:
         say('%s goes into %s: about 7 GB, nearly all of it MedGemma 2.\n'
             'MedGemma 2 is Google\'s, under terms of its own: %s\nInstalling it means that you accept them. Ctrl-C stops; the same line goes on from there.\n' % (NAME, home, TERMS))
-        hf = sign_in(home, uv) if eye and not Path(eye).is_dir() else None
+        saved = before.get('eye_source') if has_eye else None
+        refresh, hf, eye_source = None, None, eye or saved
+        if eye:
+            hf = sign_in(home, uv) if not Path(eye).is_dir() else None
+        elif saved:
+            if Path(saved).is_dir():
+                refresh = saved
+            elif re.fullmatch(r'[\w.-]+/[\w.-]+', saved):
+                hf = signed_in(home, uv)
+                refresh = saved if hf is not None else None
         with take_over(home):
-            return put_together(home, uv, before, now, eye, has_eye, hf)
+            return put_together(home, uv, before, now, eye, has_eye, hf, refresh=refresh, eye_source=eye_source)
 
 
-def put_together(home, uv, before, now, eye, has_eye, hf):
+def put_together(home, uv, before, now, eye, has_eye, hf, refresh=None, eye_source=None):
     """what `install` does once it has the folder to itself"""
     kind = 'the eye classifier' if has_eye else 'a practice classifier'
 
     def classifier():
         python = get_package(home, uv, has_eye)
-        card = get_eye(home, python, eye, hf) if has_eye else make_practice(home, python, again=not now or now != before.get('version'))
+        if has_eye:
+            if eye is None and refresh:
+                try:
+                    card = get_eye(home, python, refresh, hf)
+                except Stopped as why:
+                    if STOP.is_set():
+                        raise
+                    note = 'Could not refresh the eye classifier and segmentator weights from %s (%s); kept the ones already installed.' % (refresh, why)
+                    say('  Note: ' + note)
+                    (home / 'update.txt').write_text(note, encoding='utf-8')
+                    card = get_eye(home, python, None, None)
+            else:
+                card = get_eye(home, python, eye, hf)
+        else:
+            card = make_practice(home, python, again=not now or now != before.get('version'))
         own = Path(before.get('tool') or card)
         if eye or of_ours(home, own) is not None:
             return python, card
@@ -862,8 +897,11 @@ def put_together(home, uv, before, now, eye, has_eye, hf):
     engine, (python, tool), model = together([('llama.cpp, which runs MedGemma 2', lambda: get_engine(home)), ('the program, with ' + kind, classifier),
                                               ('MedGemma 2', lambda: get_model(home, progress))], progress)
     named = of_ours(home, tool)
-    write(home / 'settings.json', dict(engine=str(engine), **{k: str(v) for k, v in model.items()}, tool=str(tool), key=before.get('key') or secrets.token_urlsafe(18),
-                                       environment=(before.get('environment') or {}) if named is None else named, version=now))
+    settings = dict(engine=str(engine), **{k: str(v) for k, v in model.items()}, tool=str(tool), key=before.get('key') or secrets.token_urlsafe(18),
+                    environment=(before.get('environment') or {}) if named is None else named, version=now)
+    if eye_source:
+        settings['eye_source'] = eye_source
+    write(home / 'settings.json', settings)
     try:
         app, where = make_icon(home, python)
         say('  ready: the icon')

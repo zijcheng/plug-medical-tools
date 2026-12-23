@@ -2,9 +2,8 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/zijcheng/plug-medical-tools/blob/main/notebooks/quickstart_colab.ipynb)
 
-**[MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it) and your own medical classifier, in one app on your own laptop.**
-You drop an image on a page. MedGemma looks at it, the classifier measures it and says how uncertain it is, and you get a
-report with one decision: **the result goes out as it is**, or **a doctor reads the image**.
+**[MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it), an optional lesion segmentator, and your own medical classifier, in one app on your own laptop.**
+You drop an image on a page. Where a [lesion segmentator](#a-tool-that-marks-where-to-look) is installed, MedGemma calls it first to annotate lesion locations, looks at the marked image, then calls the classifier for its probability mean and 95 % interval, and produces a report with one decision: **the result goes out as it is**, or **a doctor reads the image**.
 
 > Research software. Not a medical device, and not for use in the care of patients.
 
@@ -72,10 +71,10 @@ PyTorch is there already. Another package it needs is added with
 `~/.medgemma-tools/uv pip install --python ~/.medgemma-tools/venv NAME`, in PowerShell with
 `& "$env:LOCALAPPDATA\medgemma-tools\uv.exe" pip install --python "$env:LOCALAPPDATA\medgemma-tools\venv" NAME`.
 
-**The eye classifier** of [`examples/fundus`](examples/fundus). It looks at photographs of the retina for one disease, diabetic
-retinopathy, moderate or worse, and is for non-commercial use only. With it comes a network that
-[marks where the lesions are](examples/fundus#where-the-lesions-are), where its weights lie beside the classifier's: MedGemma is
-then shown the photograph with these marks before the classifier gives its number. The weights are not public. Whoever may read
+**The eye classifier and lesion segmentator** of [`examples/fundus`](examples/fundus). It looks at photographs of the retina for one disease, diabetic
+retinopathy, moderate or worse, and is for non-commercial use only. With it comes a continual-learning Bayesian fundus lesion segmentator
+([`lesions.yaml`](examples/fundus/lesions.yaml), plus a deterministic card [`lesions_deterministic.yaml`](examples/fundus/lesions_deterministic.yaml)) that
+[marks where the lesions are](examples/fundus#where-the-lesions-are) (microaneurysms, haemorrhages, hard exudates, cotton-wool spots) and shows MedGemma the annotated photograph before the classifier gives its mean and 95 % interval. The weights are not public. Whoever may read
 them names the place on Hugging Face where they are, or a folder, and is asked to sign in (on a Mac it needs macOS 15):
 
 ```bash
@@ -84,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/in
 
 In PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1))) --eye OWNER/NAME`
 
-The sign-in stays on the laptop, where every program of Hugging Face looks for it: `token` and `stored_tokens` in the folder
+The app remembers that `--eye` source so future clicks on **Update** (or re-runs of the install line) automatically fetch updated classifier and segmentator weights while you remain signed in. If you installed before the lesion segmentator was added, run the `--eye OWNER/NAME` line once to pull its weights. The sign-in stays on the laptop, where every program of Hugging Face looks for it: `token` and `stored_tokens` in the folder
 `.cache/huggingface` in your home folder. Delete both files to end it.
 
 ### Remove the app

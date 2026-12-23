@@ -769,13 +769,52 @@ def test_a_folder_with_weights_is_named_from_where_the_line_is_typed(laptop, tmp
     (tmp_path / 'documents' / 'weights').mkdir(parents=True)
     monkeypatch.setenv('MEDGEMMA_TOOLS_FROM', str(tmp_path / 'documents'))
     I.install(home, 'weights')
+    assert I.read(home / 'settings.json')['eye_source'] == str(tmp_path / 'documents' / 'weights')
     I.install(home, 'OWNER/NAME')
+    assert I.read(home / 'settings.json')['eye_source'] == 'OWNER/NAME'
     assert asked == [(str(tmp_path / 'documents' / 'weights'), None), ('OWNER/NAME', ['hf'])]
     with pytest.raises(I.Stopped, match='neither a folder nor a repository'):
         I.install(home, 'weightz')
     if os.name != 'nt':
         script = (ROOT / 'install.sh').read_text(encoding='utf-8')
         assert script.index('MEDGEMMA_TOOLS_FROM=$(pwd') < script.index('cd "$home"') and 'export MEDGEMMA_TOOLS_FROM' in script
+
+
+def test_an_update_refreshes_the_remembered_eye_source_and_falls_back_when_offline(laptop, monkeypatch):
+    home, did = laptop
+    (home / 'eye').mkdir()
+    for name in I.WEIGHTS[:2]:
+        (home / 'eye' / name).write_bytes(b'w')
+    I.write(home / 'settings.json', dict(tool=str(home / 'eye' / 'tool.yaml'), eye_source='OWNER/NAME'))
+    asked = []
+
+    def fake_eye(h, py, where, hf):
+        asked.append((where, hf))
+        return home / 'eye' / 'tool.yaml'
+    monkeypatch.setattr(I, 'get_eye', fake_eye)
+    monkeypatch.setattr(I, 'signed_in', lambda h, uv: ['hf'])
+    I.install(home)
+    assert asked == [('OWNER/NAME', ['hf'])] and I.read(home / 'settings.json')['eye_source'] == 'OWNER/NAME'
+    assert not (home / 'update.txt').exists()
+
+    # offline or error during refresh: keeps existing local weights cleanly and records a note
+    asked.clear()
+
+    def offline_eye(h, py, where, hf):
+        asked.append((where, hf))
+        if where:
+            raise I.Stopped('no network')
+        return home / 'eye' / 'tool.yaml'
+    monkeypatch.setattr(I, 'get_eye', offline_eye)
+    I.install(home)
+    assert asked == [('OWNER/NAME', ['hf']), (None, None)]
+    assert 'OWNER/NAME' in (home / 'update.txt').read_text(encoding='utf-8')
+
+    # not signed in: skips remote fetch without failing
+    asked.clear()
+    monkeypatch.setattr(I, 'signed_in', lambda h, uv: None)
+    I.install(home)
+    assert asked == [(None, None)] and not (home / 'update.txt').exists()
 
 
 def test_the_icon_is_drawn_for_every_system(tmp_path):

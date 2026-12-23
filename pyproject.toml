@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "medgemma-tools"
 version = "0.2.0"
-description = "Plug custom medical models and classifiers into MedGemma agents with calibrated uncertainty and a safety deferral guard."
+description = "Plug custom medical classifiers and lesion segmentators into MedGemma agents with calibrated uncertainty and a safety deferral guard."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{name = "zijcheng"}]
-keywords = ["MedGemma", "medical imaging", "tool calling", "MCP", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
+keywords = ["MedGemma", "medical imaging", "segmentation", "tool calling", "MCP", "uncertainty", "Bayesian deep learning", "continual learning", "selective prediction"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: MacOS",
