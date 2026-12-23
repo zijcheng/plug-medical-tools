@@ -431,6 +431,17 @@ def with_report(words, calls, brightness=BRIGHT, on_turn=None, **how):
     return Agent(llm, [marker(**how), classifier(**EYE)], report=True).run(photograph(brightness), case_id='1', on_turn=on_turn), llm
 
 
+def test_a_run_whose_model_reasons_before_its_words_after_the_marks_has_a_name_of_its_own(monkeypatch):
+    from medgemma_tools.llm import OpenAIServer
+    server = OpenAIServer('http://localhost:8080/v1', 'medgemma-2-E4B-it')
+    name = lambda llm, tools, **how: Agent(llm, tools, **how).version()          # noqa: E731
+    both, alone = [marker(), classifier(**EYE)], [classifier(**EYE)]
+    before = [name(server, both, report=True), name(server, both), name(server, alone, report=True), name(MockLLM(), both, report=True)]
+    monkeypatch.setattr(OpenAIServer, 'AFTER_A_TOOL', 'otherwise')
+    after = [name(server, both, report=True), name(server, both), name(server, alone, report=True), name(MockLLM(), both, report=True)]
+    assert after[0] != before[0] and after[1:] == before[1:]                     # only where a turn in words follows a tool's answer, and the model has the rule
+
+
 def test_with_a_report_it_asks_for_the_marks_looks_at_them_and_only_then_the_classifier_speaks():
     result, llm = with_report([SEES, WRITES], [call('mark_lesions', case_id='1'), call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
     assert [kind for kind, _ in llm.asked] == ['call', 'say', 'call', 'call', 'say']
@@ -440,6 +451,7 @@ def test_with_a_report_it_asks_for_the_marks_looks_at_them_and_only_then_the_cla
     assert images_in(look)[1] is picture and images_in(ask)[1] is picture and images_in(ask)[0] is images_in(first)[0]
     assert text_of(first[1:]) == 'Case 1: one photograph. Before you describe it, call mark_lesions: it marks the places where it finds lesions.'
     assert roles(look) == [('system', None), ('user', None), ('assistant', None), ('tool', 'mark_lesions'), ('user', None)]
+    assert ('tool', 'mark_lesions') in roles(write)                              # both turns in words follow the tool's answer: there a server lets the model reason (OpenAIServer.say)
     asked = text_of(look[-1:])
     assert asked.startswith('This is the same image again. A line is drawn round every place that the tool marked: light blue: haemorrhages, green: hard exudates.\n')
     assert 'broken line' not in asked and '1. Where is the optic disc?' in asked and 'LESION: name | place in the image | clear or possible' in asked

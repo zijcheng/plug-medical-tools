@@ -5,7 +5,7 @@
     OpenAIServer(url, model)  any server with the OpenAI chat interface (vLLM, llama.cpp, Ollama)
     MockLLM()                 no model at all: calls every tool and decides as the tools say. For trying the pipeline on a CPU.
     ScriptedLLM(answers)      says what it is told to: for tests
-Those that can also write a turn in words alone, without a call and without reasoning before it, have a method for it
+Those that can also write a turn in words alone, without a call, have a method for it
     llm.say(messages)         what a report needs (report.py); a plain function is asked with an empty list of tools
 and those that have a name a reader knows it by have it in `called`.
 
@@ -183,7 +183,10 @@ class OpenAIServer:
     not yet with vLLM.
 
     thinking    the chat template's switch for extended reasoning: True, False, or None: as the server was started. It stands at the
-                beginning of the prompt. `say` always switches it off: a turn in words is to be the words that were asked for"""
+                beginning of the prompt. `say` switches it off, for a turn in words is to be the words that were asked for; only
+                after a tool has answered in the conversation it is left as it stands (`say` has the reason)"""
+
+    AFTER_A_TOOL = 'a turn in words after a tool has answered runs as a call does, with the reasoning before it'      # part of Agent.version()
 
     def __init__(self, url, model, max_new_tokens=1024, thinking=None):
         self.address, self.model, self.max_new_tokens, self.thinking = url.rstrip('/'), model, max_new_tokens, thinking
@@ -223,6 +226,13 @@ class OpenAIServer:
         return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
 
     def say(self, messages):
+        if any(m.get('role') == 'tool' for m in messages):
+            # A tool has answered in this conversation: the one that marks lesions, before the model looks at its marks. Kept from
+            # reasoning there, MedGemma 2 E4B planned inside its answer in every such turn ('The user wants me to ...') and ended five
+            # of six looks before the list of lesions. With the reasoning it has before a call, its words came as they were asked for
+            # in five photographs of five, and sooner (llama.cpp on 8 CPU cores, photographs of IDRiD, 2026-12-23). Where no tool
+            # had answered, its words came clean without reasoning (the same six photographs, twice)
+            return self(messages, None)
         # both: llama.cpp 1.2.0 with MedGemma 2 reasoned on with the first alone. The second is a name of llama.cpp; vLLM does without
         return self(messages, None, max_tokens=SAID, chat_template_kwargs=dict(enable_thinking=False), reasoning_budget_tokens=0)
 

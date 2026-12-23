@@ -55,6 +55,7 @@ def test_it_looks_first_then_the_classifier_reads_the_image_then_it_writes():
     result, llm = run([SEES, WRITES])
     assert [kind for kind, _ in llm.asked] == ['say', 'call', 'call', 'say']
     look, first, second, write = [messages for _, messages in llm.asked]
+    assert not any(m['role'] == 'tool' for m in look + write)                    # no tool's answer in its turns in words: a server keeps reasoning out of them (OpenAIServer.say)
     images = [[c for m in messages if isinstance(m['content'], list) for c in m['content'] if c['type'] == 'image'] for messages in (look, first, second, write)]
     assert [len(i) for i in images] == [1, 1, 1, 1]                              # the image is in front of it in every turn
     assert 'classif' not in text_of(look) and 'tool' not in text_of(look).replace('examination tools', '') and 'probability' not in text_of(look)       # no number, and no word of one
@@ -382,6 +383,15 @@ def test_a_turn_in_words_tells_the_server_so(monkeypatch):
     server([{'role': 'user', 'content': 'x'}], [A.DECISION])
     assert 'tools' not in bodies[0] and bodies[0]['chat_template_kwargs'] == {'enable_thinking': False} and bodies[0]['reasoning_budget_tokens'] == 0 and bodies[0]['max_tokens'] == L.SAID
     assert bodies[1]['tools'] == [A.DECISION] and 'chat_template_kwargs' not in bodies[1] and bodies[1]['max_tokens'] == 1024
+    # after a tool has answered in the conversation (the one that marks lesions), the model reasons before its words as before a call:
+    # nothing is switched off, and the turn has the length of a call
+    after = [{'role': 'user', 'content': 'x'}, {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'a', 'type': 'function', 'function': {'name': 'mark', 'arguments': {}}}]},
+             {'role': 'tool', 'tool_call_id': 'a', 'name': 'mark', 'content': '{}'}, {'role': 'user', 'content': 'y'}]
+    assert server.say(after)['content'] == 'LESION: none' and len(bodies) == 3
+    assert 'tools' not in bodies[2] and 'chat_template_kwargs' not in bodies[2] and 'reasoning_budget_tokens' not in bodies[2] and bodies[2]['max_tokens'] == 1024
+    assert [m['role'] for m in bodies[2]['messages']] == ['user', 'assistant', 'tool', 'user']
+    OpenAIServer('http://localhost:8080/v1', 'google/medgemma-2-E4B-it', thinking=False).say(after)        # whoever switched it off keeps it off
+    assert bodies[3]['chat_template_kwargs'] == {'enable_thinking': False} and 'reasoning_budget_tokens' not in bodies[3] and bodies[3]['max_tokens'] == 1024
 
 
 def test_the_page_writes_reports_unless_it_is_told_not_to(tmp_path, monkeypatch):

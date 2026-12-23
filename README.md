@@ -306,6 +306,11 @@ for a Bayesian network. `SegmentationPredictor(network, prepare, samples=10)` ma
 - **The order is fixed.** The model has to call the marking tool before any other. It is then shown the image with a line round
   every mark, and notes what it sees there and elsewhere. Only then is the classifier asked. An image without a mark gets no
   second picture, and the model is told that nothing was marked and that this proves nothing.
+- **After the marks, the model reasons before it writes.** A turn in words is otherwise written without reasoning before it.
+  Once the marking tool has answered, `OpenAIServer` leaves the reasoning on, as before a call: kept from it, the compressed
+  MedGemma 2 planned inside its answer ("The user wants me to ...") and ended five of six looks at the marks before its list
+  of lesions. With it, five photographs of five came with description, list and report as asked for, in 13 to 16 minutes each
+  on 8 processor cores, where they had taken 15 to 22.
 - **One marking tool at a time.** The model is shown one image with marks, and what it is asked speaks of one. An `Agent` given
   two marking tools refuses them when it is made.
 - **The marks decide nothing.** Such a tool has no finding and no verdict. What goes out without a doctor is decided by the tools
