@@ -14,12 +14,13 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
 from medgemma_tools import install as I  # noqa: E741
+from medgemma_tools.phone import Server
 from test_app import ask, llama
 
 pytestmark = pytest.mark.skipif(not os.environ.get('GITHUB_ACTIONS'), reason='it fetches some hundred MB and makes an icon: on the machines of GitHub only')
@@ -52,7 +53,7 @@ class Laptop:
 
             def log_message(self, *args):
                 pass
-        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Page)
+        self.server = Server(('127.0.0.1', 0), Page)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.address = 'http://127.0.0.1:%d/' % self.server.server_address[1]
         self.env = dict({k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}, MEDGEMMA_TOOLS_HOME=str(self.home), MEDGEMMA_TOOLS_APPS=str(self.apps), XDG_DATA_HOME=str(self.data),
@@ -159,8 +160,10 @@ def test_the_same_line_again_is_quick_and_leaves_all_as_it_was(laptop, capsys):
 def test_the_icon_starts_the_app_and_its_page_updates_and_ends_it(laptop, capsys, tmp_path):
     if not WHOLE:
         I.write(laptop.home / 'settings.json', dict(I.read(laptop.home / 'settings.json'), engine=llama(tmp_path, 'answers')))
+    began = time.monotonic()
     laptop.click()
     address, page = laptop.page(holds='Version %s' % laptop.commit[:7])
+    tell(capsys, '\n(from the click to the page: %.0f s)' % (time.monotonic() - began))
     assert all(name in page for name in ('clear spot', 'hard to tell', 'no spot', 'This is the practice classifier.'))
     first = I.read(laptop.home / 'engine.json')['app']
     laptop.click()                                                           # it is only shown again

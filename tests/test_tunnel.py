@@ -6,11 +6,11 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
+from helpers import soon
 from medgemma_tools import tunnel as T
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,17 +119,13 @@ def test_a_page_stopped_from_outside_leaves_no_tunnel_open(tmp_path):
         pid = noted()['pid']
         assert ADDRESS in ''.join(said) and exists(pid)
         page.send_signal(signal.SIGTERM)
-        assert page.wait(20) == 0
+        assert page.wait(60) == 0
     finally:
         if page.poll() is None:                                                                     # the test has failed: its page does not stay behind
             page.terminate()
-            page.wait(20)
+            page.wait(60)
         page.stdout.close()
-    for _ in range(100):
-        if not exists(pid):
-            break
-        time.sleep(0.05)
-    assert not exists(pid)
+    assert soon(lambda: not exists(pid))                                                            # long before it would end by itself
 
 
 def exists(pid):

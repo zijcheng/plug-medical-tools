@@ -1,5 +1,6 @@
 """Tools and model answers whose results can be worked out by hand."""
 import io
+import time
 
 import numpy as np
 from PIL import Image
@@ -7,6 +8,16 @@ from PIL import Image
 from medgemma_tools import ClassifierTool
 
 near = lambda a, b, tol=1e-6: np.allclose(a, b, atol=tol, rtol=0)  # noqa: E731
+
+
+def soon(true, seconds=60):
+    """Whether it becomes true. Nobody waits longer than it takes: a slow machine makes a test slower, not wrong"""
+    until = time.monotonic() + seconds
+    while not true():
+        if time.monotonic() > until:
+            return False
+        time.sleep(0.02)
+    return True
 
 
 def limits_for(tool, limits=(0.20, 0.71), validated=True, samples=2):

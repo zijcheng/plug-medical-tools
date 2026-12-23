@@ -9,6 +9,7 @@ import urllib.request
 import pytest
 
 from medgemma_tools import llm as L
+from medgemma_tools.phone import Server
 
 
 # ------------------------------------------------------------------ reading a turn
@@ -129,7 +130,7 @@ def test_the_server_is_asked_and_read_as_the_interface_says():
         def log_message(self, *args):
             pass
 
-    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    server = Server(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         messages = [{'role': 'user', 'content': [{'type': 'image', 'image': Image.new('RGB', (2, 2))}, {'type': 'text', 'text': 'Case 7'}]},
@@ -171,7 +172,7 @@ def test_a_server_that_refuses_and_one_that_is_not_there():
         def log_message(self, *args):
             pass
 
-    server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+    server = Server(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     how = Namespace(llm='server', url='http://127.0.0.1:%d/v1' % server.server_address[1], model='m')
     try:
@@ -213,7 +214,7 @@ def test_the_image_for_a_model_on_this_machine_is_handed_to_no_proxy(monkeypatch
 
             def log_message(self, *args):
                 pass
-        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        server = Server(('127.0.0.1', 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
     model, proxy = listening('model'), listening('proxy')

@@ -21,8 +21,8 @@ from http.server import ThreadingHTTPServer
 import pytest
 from PIL import Image
 
-from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, png
-from medgemma_tools import Agent, ClassifierTool, MockLLM
+from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, png, soon
+from medgemma_tools import Agent, ClassifierTool, MockLLM, offline
 from medgemma_tools import phone as P
 from medgemma_tools.llm import OpenAIServer, ScriptedLLM
 from medgemma_tools.pages import AGAIN, PICK, PRESS, open_image
@@ -83,20 +83,20 @@ def test_the_page_shows_what_has_been_said_while_the_model_is_at_work():
         def __call__(self, messages, tools):
             if len(messages) > 2:                                            # its second turn: the tool has answered, the decision is still to come
                 here.set()
-                go.wait(20)
+                go.wait(60)
             return MockLLM.__call__(self, messages, tools)
     cases = cases_of(llm=Slow(), clock=lambda: now[0])
     case_id = cases.put_image(png(BRIGHT))
     now[0] = 30.0                                                            # it waited half a minute before the model got to it
     reader = threading.Thread(target=cases.read_next, kwargs=dict(wait=0), daemon=True)
     reader.start()
-    assert here.wait(20)
+    assert here.wait(60)
     now[0] = 72.0
     page = cases.page(case_id)[0]
     go.set()
     assert 'Reading the image' in page and 'The model is at work on this image. 42 s so far.' in page and 'http-equiv="refresh"' in page and 'Reported' not in page
     assert '1. The stand-in' in page and '2. The classifier answers' in page and '&quot;probability&quot;: 0.902' in page and 'weighs both' not in page
-    reader.join(20)
+    reader.join(60)
     page = cases.page(case_id)[0]
     assert 'Reported: lesion' in page and page.count('asks the classifier') == 1 and '3. The stand-in for MedGemma weighs both and decides' in page and 'http-equiv="refresh"' not in page
 
@@ -242,11 +242,8 @@ def test_served_to_a_phone(monkeypatch, capsys):
         status, text, headers = http('PUT', address, png(DARK))              # the phone sends the image and is told where its case is
         assert status == 201 and headers['location'].startswith('/%s/case/' % KEY)
         case_id = headers['location'].rsplit('/', 1)[1]
-        for _ in range(500):
-            status, text, _ = http('GET', base + headers['location'])
-            if 'Reading the image' not in text:
-                break
-            threading.Event().wait(0.02)
+        soon(lambda: 'Reading the image' not in http('GET', base + headers['location'])[1])
+        status, text, _ = http('GET', base + headers['location'])
         assert status == 200 and 'Reported: nothing found' in text and 'Absent' in text
 
         # without the key there is nothing: no page, no case, and no image is taken in
@@ -275,10 +272,7 @@ def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again(throug
 
     def beat():
         since = len(beats)
-        for _ in range(500):
-            if len(beats) >= since + 2:                                      # one that began after this call
-                return True
-            threading.Event().wait(0.01)
+        return soon(lambda: len(beats) >= since + 2)                         # one that began after this call
     try:
         read, waiting = cases.put_image(png(BRIGHT)), cases.put_image(png(BRIGHT))
         assert cases.read_next(wait=0) and cases.cases[read]['thumb'] is not None and cases.cases[waiting]['image'] is not None
@@ -289,6 +283,16 @@ def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again(throug
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_a_page_opens_without_asking_the_network_for_a_name(tmp_path, monkeypatch):
+    """as Python's own server does. Where the network does not answer, a Mac waits 35 seconds"""
+    monkeypatch.setattr(socket, 'getfqdn', lambda *address: pytest.fail('it asked'))
+    httpd, _, address = P.server(Agent(MockLLM(), [brightness_tool()]), host='127.0.0.1', port=0, key=KEY)
+    assert address == 'http://127.0.0.1:%d/%s/' % (httpd.server_port, KEY)
+    httpd.server_close()
+    (tmp_path / 'config.json').write_text('{}', encoding='utf-8')
+    offline.server(tmp_path, port=0).server_close()                          # the page without a server behind it, shown on this machine
 
 
 def test_the_address_a_phone_is_given():
@@ -371,22 +375,16 @@ def test_online_from_the_tunnel_to_the_card_and_the_end_of_both(tmp_path, monkey
     monkeypatch.setattr(P, 'Tunnel', lambda target: opened.append(Tunnel(target, program=program)) or opened[-1])
     page = threading.Thread(target=P.serve, args=(Agent(MockLLM(), [brightness_tool()]),), kwargs=dict(port=0, key=KEY, online=True), daemon=True)
     page.start()
-    for _ in range(500):
-        if opened and opened[0].connected:
-            break
-        threading.Event().wait(0.02)
+    assert soon(lambda: opened and opened[0].connected)
     base = noted()['arguments'][-1]                                          # where the tunnel leads to: this machine alone
     assert base.startswith('http://127.0.0.1:')
     status, _, headers = http('PUT', '%s/%s/' % (base, KEY), png(BRIGHT))
     assert status == 201
-    for _ in range(500):
-        text = http('GET', base + headers['location'])[1]
-        if 'Reading the image' not in text:
-            break
-        threading.Event().wait(0.02)
+    soon(lambda: 'Reading the image' not in http('GET', base + headers['location'])[1])
+    text = http('GET', base + headers['location'])[1]
     assert 'Reported: lesion' in text and 'How this came about' in text
     opened[0].process.kill()                                                 # the tunnel breaks: nobody can reach the page any more, so it ends and says so
-    page.join(20)
+    page.join(60)
     out = capsys.readouterr().out
     assert not page.is_alive() and '\n  %s/%s/\n' % (ADDRESS, KEY) in out and 'Images come through Cloudflare, are read here' in out
     assert 'The tunnel has closed, and with it the address.' in out

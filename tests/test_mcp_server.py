@@ -22,7 +22,7 @@ import urllib.request
 import pytest
 from PIL import Image
 
-from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, limits_for, png
+from helpers import BRIGHT, DARK, MIDDLE, brightness_tool, limits_for, png, soon
 import medgemma_tools
 from medgemma_tools import ClassifierTool
 from medgemma_tools import mcp_server as M
@@ -283,20 +283,13 @@ def test_a_case_is_forgotten_on_time_though_nobody_asks_again(monkeypatch):
         threading.Event().wait(1.2)                                          # the beat of a second has come by: ten minutes are not over yet
         seen.append(len(desk.cases))
         now[0] = 600.1
-        for _ in range(500):
-            if not desk.cases:
-                break
-            threading.Event().wait(0.01)
+        soon(lambda: not desk.cases)
         seen.append(len(desk.cases))
     monkeypatch.setattr(uvicorn, 'run', run)
     monkeypatch.setattr(M, 'application', lambda desk, key: desk)
     M.serve(brightness_tool(), keep=600, clock=lambda: now[0])
     assert seen == [1, 0]
-    for _ in range(500):
-        if set(threading.enumerate()) <= before:
-            break
-        threading.Event().wait(0.01)
-    assert set(threading.enumerate()) <= before                              # the server has ended, and its beat with it
+    assert soon(lambda: set(threading.enumerate()) <= before)                # the server has ended, and its beat with it
 
 
 def test_what_is_no_tool_and_no_case():
@@ -500,11 +493,7 @@ def test_served_over_http(monkeypatch):
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     try:
-        for _ in range(500):
-            if server.started:
-                break
-            threading.Event().wait(0.02)
-        assert server.started
+        assert soon(lambda: server.started)
         base = 'http://127.0.0.1:%d' % server.servers[0].sockets[0].getsockname()[1]
         desk.public_url = base
 

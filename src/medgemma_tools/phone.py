@@ -36,6 +36,7 @@ import threading
 import time
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 from .agent import eight_bits
@@ -266,6 +267,11 @@ def camera_code(address):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = os.name != 'nt'                                        # on Windows it means: take the port from the program that has it
+
+    def server_bind(self):
+        """HTTPServer also asks the network for the name of its address. Nobody needs that here, and a Mac whose network does not answer waits 35 seconds"""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def check(host=None, port=None, key=None, online=False, public_url=None):

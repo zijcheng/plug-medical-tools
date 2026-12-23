@@ -1,7 +1,7 @@
 """The app on a laptop: MedGemma 2 and the page start together, answer this laptop alone, and end together, however they end.
 
-In the place of llama.cpp stands a small program that takes its arguments, listens where it is told and answers as if a model
-were being loaded; in the place of MedGemma 2 the stand-in that does as the tools say.
+In the place of llama.cpp stands a small program that takes its arguments, listens where it is told and answers as llama.cpp does,
+also while a model is being loaded; in the place of MedGemma 2 the stand-in that does as the tools say.
 """
 import json
 import os
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import BRIGHT, png
+from helpers import BRIGHT, png, soon
 from medgemma_tools import MockLLM
 from medgemma_tools import app as A
 from medgemma_tools import cards
@@ -27,19 +27,20 @@ from medgemma_tools import install as I  # noqa: E741
 ROOT = Path(__file__).resolve().parent.parent
 KEY = 'key-of-the-tests'
 LLAMA = '''
-import json, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
-began, port = time.monotonic(), int(sys.argv[sys.argv.index('--port') + 1])
+import os, sys
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer                                           # HTTPServer would first ask the network for a name, see phone.Server
+port = int(sys.argv[sys.argv.index('--port') + 1])
 print('started with', ' '.join(sys.argv[1:]), flush=True)
 if '%(does)s' == 'fails':
     sys.exit('not enough memory')
 class Answer(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if time.monotonic() - began > 1 else 503)       # 503: it is still loading
+        self.send_response(503 if os.path.exists(__file__ + '.loading') else 200)
         self.end_headers()
     def log_message(self, *args):
         pass
-HTTPServer(('127.0.0.1', port), Answer).serve_forever()
+TCPServer(('127.0.0.1', port), Answer).serve_forever()
 '''
 CARD = '''name: classify_lesion
 description: Reads one image.
@@ -70,7 +71,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr('medgemma_tools.llm.OpenAIServer', lambda url, model: MockLLM())
     monkeypatch.setattr(A, 'PORT', 0)                                        # any that is free: the tests may run beside an app
     monkeypatch.setattr(A, 'awake', lambda: __import__('contextlib').nullcontext())
-    return home
+    yield home
+    while Running.started:                                                   # what a test that failed has left
+        Running.started.pop().kill()
 
 
 def llama(folder, does):
@@ -89,12 +92,14 @@ def llama(folder, does):
 
 class Running:
     """serve in a thread, as the icon runs it in a process of its own"""
+    started = []
 
     def __init__(self, home, **how):
         self.home, self.failed, self.engines = home, [], []
 
         def engine(*args):
             self.engines.append(A.Engine(*args))
+            self.started.append(self.engines[-1].process)
             return self.engines[-1]
 
         def run():
@@ -106,17 +111,15 @@ class Running:
         self.thread.start()
 
     def address(self):
-        for _ in range(200):
-            found = I.read(self.home / 'running.json').get('address')
-            if found or not self.thread.is_alive():
-                return found
-            time.sleep(0.05)
+        soon(lambda: I.read(self.home / 'running.json').get('address') or not self.thread.is_alive())
+        assert not self.failed, self.failed
+        return I.read(self.home / 'running.json').get('address')
 
     def over(self):
         return not self.thread.is_alive()
 
     def ended(self):
-        self.thread.join(20)
+        self.thread.join(60)
         return not self.thread.is_alive() and self.engines[0].process.poll() is not None and not (self.home / 'running.json').exists()
 
 
@@ -130,6 +133,8 @@ def ask(address, method='GET', data=None):
 
 # ------------------------------------------------------------------ from the click to the result
 def test_an_example_is_read_from_the_click_to_the_card(home):
+    loading = home.parent / 'llama_answers.py.loading'
+    loading.write_bytes(b'')
     app = Running(home)
     address = app.address()
     assert re.fullmatch(r'http://127\.0\.0\.1:\d+/%s/' % KEY, address)       # this laptop alone
@@ -139,13 +144,10 @@ def test_an_example_is_read_from_the_click_to_the_card(home):
     status, headers, _ = ask(address + 'example/0', 'PUT', b'')
     assert status == 201 and headers['Location'].startswith('/%s/case/' % KEY)
     case = address[:-len('/%s/' % KEY)] + headers['Location']
-    assert 'MedGemma 2 is starting, which can take a minute.' in ask(case)[2]        # llama.cpp answers 503 for a second
-    for _ in range(200):
-        page = ask(case)[2]
-        if 'Reported: lesion' in page:
-            break
-        time.sleep(0.05)
-    assert 'Reported: lesion' in page and os.environ['NAMED_BY_THE_APP'] == 'yes'
+    assert 'MedGemma 2 is starting, which can take a minute.' in ask(case)[2]
+    loading.unlink()
+    soon(lambda: 'Reported: lesion' in ask(case)[2])
+    assert 'Reported: lesion' in ask(case)[2] and os.environ['NAMED_BY_THE_APP'] == 'yes'
     started = (home / 'medgemma.log').read_text(encoding='utf-8')
     assert ' --host 127.0.0.1 ' in started and ' --offline ' in started and ' --sleep-idle-seconds 600 ' in started       # nobody else is answered, nothing is fetched
     assert ' -lv 1\n' in started                                             # its warnings can hold words about an image, and this file stays
@@ -166,7 +168,7 @@ def test_it_ends_with_the_process_of_its_icon(home):
 def test_it_says_why_when_medgemma_does_not_start(home, tmp_path):
     I.write(home / 'settings.json', dict(I.read(home / 'settings.json'), engine=llama(tmp_path, 'fails')))
     app = Running(home)
-    app.thread.join(30)
+    app.thread.join(60)
     assert app.ended() and 'MedGemma 2 has stopped. Is there enough memory?' in str(app.failed[0]) and 'not enough memory' in str(app.failed[0])
 
 
@@ -182,7 +184,7 @@ def test_what_is_missing_is_named_before_anything_starts(home):
 def test_a_classifier_that_cannot_be_loaded_leaves_no_medgemma_behind(home):
     (home / 'tool' / 'tool.yaml').write_text(CARD.replace('brightness_of_app:load', 'nowhere_at_all:load'), encoding='utf-8')
     app = Running(home)
-    app.thread.join(30)
+    app.thread.join(60)
     assert app.ended() and 'nowhere_at_all' in str(app.failed[0])
 
 
@@ -233,7 +235,7 @@ def test_an_app_that_hangs_can_be_ended(home, monkeypatch, capsys, how):
         monkeypatch.setattr(A, 'home_of', lambda: home)
         monkeypatch.setattr(A, 'end_process', lambda home: I.end_process(home, wait=1))
         A.main(['--stop'])
-        assert process.wait(5) is not None and 'The app has been ended.' in capsys.readouterr().out
+        assert process.wait(30) is not None and 'The app has been ended.' in capsys.readouterr().out
     finally:
         process.kill()
         process.wait()
@@ -316,7 +318,7 @@ def test_a_full_disk_leaves_no_medgemma_behind(home, monkeypatch):
         raise OSError(28, 'No space left on device')
     monkeypatch.setattr(A, 'write', full)
     app = Running(home)
-    app.thread.join(30)
+    app.thread.join(60)
     assert app.ended() and 'No space left' in str(app.failed[0])
 
 
@@ -334,7 +336,7 @@ def test_a_click_while_the_last_one_is_ending_starts_a_new_one(home, monkeypatch
     threading.Timer(0.6, lock.close).start()                                 # llama.cpp needs a moment to end
     began = time.monotonic()
     A.main([])
-    assert served and time.monotonic() - began < 10 and not (home / 'problem.txt').exists()
+    assert served and time.monotonic() - began < 30 and not (home / 'problem.txt').exists()
 
 
 def test_a_click_during_an_update_starts_nothing_and_says_so(home, monkeypatch):
@@ -396,11 +398,11 @@ def test_update_pressed_twice_is_one_update(home, monkeypatch):
 
 
 def test_update_does_not_end_the_app_while_an_image_is_read(home, monkeypatch):
-    go, started = threading.Event(), []
+    go, started, said = threading.Event(), [], []
 
     class Slow(MockLLM):
         def __call__(self, messages, tools):
-            go.wait(20)
+            go.wait(60)
             return MockLLM.__call__(self, messages, tools)
     monkeypatch.setattr('medgemma_tools.llm.OpenAIServer', lambda url, model: Slow())
     monkeypatch.setattr(A, 'update', lambda where: started.append(where))
@@ -409,12 +411,8 @@ def test_update_does_not_end_the_app_while_an_image_is_read(home, monkeypatch):
     assert ask(address + 'example/0', 'PUT', b'')[0] == 201
     assert ask(address + 'update', 'PUT', b'')[2] == 'An image is being read. Press Update again when its report is there.' and started == []
     go.set()
-    for _ in range(200):
-        said = ask(address + 'update', 'PUT', b'')[2]
-        if 'is being read' not in said:
-            break
-        time.sleep(0.05)
-    assert said == 'This is the newest version.' and started == [home]
+    soon(lambda: said.append(ask(address + 'update', 'PUT', b'')[2]) or 'is being read' not in said[-1])
+    assert said[-1] == 'This is the newest version.' and started == [home]
     assert I.end_running(home) and app.ended()
 
 
@@ -431,7 +429,7 @@ def test_medgemma_of_an_app_that_was_killed_is_ended(home, monkeypatch, capsys):
         I.write(home / 'engine.json', dict(address='http://127.0.0.1:%d' % port, pid=left.pid))
         monkeypatch.setattr(A, 'home_of', lambda: home)
         A.main(['--stop'])                                                   # the app itself is gone
-        assert left.wait(10) is not None and other.poll() is None and 'not running' in capsys.readouterr().out
+        assert left.wait(30) is not None and other.poll() is None and 'not running' in capsys.readouterr().out
     finally:
         for process in (left, other):
             process.kill()
@@ -468,18 +466,13 @@ def test_the_laptop_is_kept_awake_while_an_image_is_read(tmp_path, monkeypatch):
     monkeypatch.setattr(A.platform, 'system', lambda: 'Linux')
 
     def runs(name):
-        for _ in range(100):
-            if (tmp_path / (name + '.runs')).is_file() and (tmp_path / (name + '.runs')).read_text(encoding='utf-8').strip():
-                return int((tmp_path / (name + '.runs')).read_text(encoding='utf-8'))
-            time.sleep(0.05)
+        noted = tmp_path / (name + '.runs')
+        assert soon(lambda: noted.is_file() and noted.read_text(encoding='utf-8').strip())
+        return int(noted.read_text(encoding='utf-8'))
     with A.awake():
         numbers = [runs(name) for name in ('gnome-session-inhibit', 'systemd-inhibit')]
         assert all(I.alive(n) for n in numbers)
-    for _ in range(100):
-        if not any(I.alive(n) for n in numbers):
-            break
-        time.sleep(0.05)
-    assert not any(I.alive(n) for n in numbers)
+    assert soon(lambda: not any(I.alive(n) for n in numbers), 30)            # not by themselves, after a minute
     assert '--inhibit idle:suspend ' in (tmp_path / 'gnome-session-inhibit.asked').read_text(encoding='utf-8') and '--what=idle:sleep ' in (tmp_path / 'systemd-inhibit.asked').read_text(encoding='utf-8')
     monkeypatch.setenv('PATH', str(tmp_path / 'nothing here'))
     assert A.keepers() == []                                                 # a system without either still reads the image

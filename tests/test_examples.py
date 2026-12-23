@@ -4,12 +4,13 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 import urllib.request
 from pathlib import Path
 
 import pytest
 from PIL import Image
+
+from helpers import soon
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / 'examples'
@@ -77,7 +78,7 @@ def test_the_medgemma_example_is_sound_python_and_names_its_options():
 
 # ------------------------------------------------------------------ one command for the model and the page
 MODEL = '''
-import http.server, os, signal, sys, time
+import http.server, os, signal, socketserver, sys, time
 log, how = open(sys.argv[1], 'a', buffering=1, encoding='utf-8'), sys.argv[2:]
 print('model', *how, file=log)
 if os.path.exists(sys.argv[1] + '.fails'):
@@ -103,7 +104,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 signal.signal(signal.SIGTERM, stop)
 began = time.time()
-http.server.HTTPServer(('127.0.0.1', int(how[how.index('--port') + 1])), Handler).serve_forever()
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(('127.0.0.1', int(how[how.index('--port') + 1])), Handler).serve_forever()
 '''
 
 
@@ -179,13 +181,11 @@ def staying(online, **other):
     """the script with a page that stays, at the moment both are up -> (the script, the address of the model)"""
     start, log = online
     script = start.begin(STAYS='1', **other)
-    for _ in range(600):
-        lines = log.read_text(encoding='utf-8').splitlines() if log.exists() else []
-        if 'page stays' in lines:
-            return script, lines[1].split('--url ')[1].split('/v1')[0]
-        time.sleep(0.05)
+    lines = lambda: log.read_text(encoding='utf-8').splitlines() if log.exists() else []  # noqa: E731
+    if soon(lambda: 'page stays' in lines()):
+        return script, lines()[1].split('--url ')[1].split('/v1')[0]
     script.kill()
-    pytest.fail('the page did not start: %s' % lines)
+    pytest.fail('the page did not start: %s' % lines())
 
 
 def test_the_page_ends_with_the_model(online):

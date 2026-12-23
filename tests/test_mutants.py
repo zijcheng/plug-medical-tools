@@ -335,6 +335,8 @@ MUTANTS = [
     ('phone.py', "self.since = 'began' if through else 'read'", "self.since = 'began'", 'test_phone.py', 'an image is forgotten while a slow laptop reads it'),
     ('phone.py', "self.since = 'began' if through else 'read'", "self.since = 'read'", 'test_phone.py', 'online an image that waits is kept for longer than the page promises'),
     ('phone.py', "case['said'], case['read'] = said, self.clock()", "case['said'] = said", 'test_phone.py', 'a report is never forgotten'),
+    ('phone.py', '    def server_bind(self):', '    def another(self):', 'test_phone.py', 'the page opens only after the network has been asked for a name'),
+    ('offline.py', '    return Server((host, port), ', '    return http.server.ThreadingHTTPServer((host, port), ', 'test_phone.py', 'the page of the folder opens only after the network has been asked for a name'),
     ('app.py', '            if cases.unread():', '            if False:', 'test_app.py', 'Update ends the app while an image is being read'),
     ('app.py', "'-lv', '1'", "'-lv', '2'", 'test_app.py', 'words about an image stay in a file'),
     ('app.py', '            lock = take_over(home) ', '            lock = None ', 'test_app.py', 'an app that is still loading keeps the classifier before'),

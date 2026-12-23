@@ -459,6 +459,8 @@ def server(folder, host='127.0.0.1', port=8000):
     import functools
     import http.server
 
+    from .phone import Server
+
     class Handler(http.server.SimpleHTTPRequestHandler):
         extensions_map = dict(http.server.SimpleHTTPRequestHandler.extensions_map, **{
             '.wasm': 'application/wasm', '.mjs': 'text/javascript', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json',
@@ -473,7 +475,7 @@ def server(folder, host='127.0.0.1', port=8000):
 
     if not (Path(folder) / 'config.json').is_file():
         raise ValueError('%s holds no app: make it first (medgemma-tools offline card.yaml --cases validation.csv --out %s)' % (folder, folder))
-    return http.server.ThreadingHTTPServer((host, port), functools.partial(Handler, directory=str(folder)))
+    return Server((host, port), functools.partial(Handler, directory=str(folder)))
 
 
 def serve(folder, host='127.0.0.1', port=8000):

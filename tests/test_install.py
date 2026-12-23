@@ -14,12 +14,13 @@ import tarfile
 import threading
 import time
 import zipfile
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
 
 from medgemma_tools import install as I  # noqa: E741
+from medgemma_tools.phone import Server
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = bytes(range(256)) * 4096                                              # 1 MiB
@@ -53,7 +54,7 @@ def shop():
 
         def log_message(self, *args):
             pass
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Shop)
+    server = Server(('127.0.0.1', 0), Shop)
     server.asked, server.breaks, server.ranges, server.url = [], [], True, 'http://127.0.0.1:%d/file' % server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
@@ -226,7 +227,7 @@ class Still:
 
 
 def test_the_parts_run_side_by_side_and_give_what_they_made_in_their_order(capsys):
-    met = threading.Barrier(3, timeout=10)                                   # each waits for the others: one after the other they would never end
+    met = threading.Barrier(3, timeout=60)                                   # each waits for the others: one after the other they would never end
 
     def part(name):
         met.wait()
@@ -241,7 +242,7 @@ def test_when_one_part_fails_the_others_end_and_the_reason_is_its_own():
         raise I.Stopped('no room')
 
     def goes_on():
-        assert I.STOP.wait(10)                                               # it is told
+        assert I.STOP.wait(60)                                               # it is told
         raise I.Stopped('stopped')
     with pytest.raises(I.Stopped, match='no room'):
         I.together([('a', fails), ('b', goes_on)], Still(), every=0.05)
@@ -736,7 +737,7 @@ def test_an_app_that_runs_is_asked_to_end_and_waited_for(tmp_path):
 
         def log_message(self, *args):
             pass
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Page)
+    server = Server(('127.0.0.1', 0), Page)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     I.write(tmp_path / 'running.json', dict(address='http://127.0.0.1:%d/key/' % server.server_address[1], owner=None))
     began = time.monotonic()
