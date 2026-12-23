@@ -253,9 +253,15 @@ class OpenAIServer:
             raise RuntimeError('no language model answers at %s (%s). Start its server again' % (self.address, why)) from None      # it has ended since the start
         calls = []
         for c in message.get('tool_calls') or []:
-            try:
-                arguments = json.loads(c['function']['arguments'])
-            except ValueError:
+            # The interface says a string of JSON, and llama.cpp and vLLM send one. Other servers send the object itself, null, or nothing.
+            # An object is taken as it is. Anything else is None, as a string that broke off: the agent answers it with an error instead of guessing
+            arguments = c['function'].get('arguments')
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError:
+                    arguments = None
+            elif not isinstance(arguments, dict):
                 arguments = None
             calls.append({'name': c['function']['name'], 'arguments': arguments})
         return {'content': message.get('content') or '', 'tool_calls': calls,

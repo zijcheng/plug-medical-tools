@@ -81,12 +81,18 @@ of the weights. Without that file both run as before, with the classifier alone.
   the makers gave no validation photographs, a fifth of the training ones were set apart for that. The Bayesian network learns
   by variational continual learning with replay: what it knows after a
   source, a Gaussian over every weight, is the prior for the next, and a quarter of each source's photographs are kept and
-  trained on again (optimiser: [IVON](https://github.com/team-approx-bayes/ivon)). The deterministic one learns by replay
-  alone, with AdamW.
+  trained on again (optimiser: [IVON](https://github.com/team-approx-bayes/ivon)). The prior is that Gaussian raised to the
+  power 0.3, which holds the network less tightly to what it knew than the power 1 of the plain rule. Six such runs were
+  trained (the powers 1 and 0.3, three seeds each), and the tool is the one that scored highest on the validation photographs
+  (AUPR by pixel, the mean over the four kinds and the three sources: 0.601; the others 0.591 to 0.599). The deterministic
+  one learns by replay alone, with AdamW: of its three seeds the one that scored highest on the validation photographs
+  (0.591; the others 0.589 and 0.573).
 - **Certain or possible.** A mark is certain (a full line) when the low end of its 95 % interval over the 10 passes reaches the
   limit of its kind, and possible (a broken line) otherwise. For the deterministic network the probability of the mark takes
-  the place of the low end. The limits were set on the 182 validation photographs of the three sources, so that for each
-  kind at most 5 % of such photographs carry a certain mark of the kind on no drawn lesion of it.
+  the place of the low end. The limits were set on the 182 validation photographs of the three sources (149 of DDR, 11 of IDRiD,
+  22 of MAPLES-DR), so that for each kind at most 5 % of such photographs carry a certain mark of the kind on no drawn lesion
+  of it, and so that no source by itself has more than 5 % of its own photographs with one: of IDRiD's 11 none, of
+  MAPLES-DR's 22 one.
 - **The limits and the seed.** The card's `seed` makes the 10 passes draw the same weights for every photograph, so one that is
   read twice gets the same marks. The limits were set without a seed, with new weights for every validation photograph: they
   are taken with any seed and on every kind of machine.
@@ -96,50 +102,63 @@ A drawn lesion counts as found when a mark of its kind lies on it; a mark counts
 kind.
 
 `lesions.yaml`, the Bayesian network: 10 passes, a pixel belongs to a mark from a mean probability of 0.3, the smallest mark is
-16 pixels of the 1,024 x 1,024 field, and the limits of certain are 0.576 / 0.649 / 0.721 / 0.764 (microaneurysms / haemorrhages / hard
+8 pixels of the 1,024 x 1,024 field, and the limits of certain are 0.533 / 0.711 / 0.673 / 0.576 (microaneurysms / haemorrhages / hard
 exudates / cotton-wool spots).
 
 | | lesions drawn | found | marks | on a lesion | false marks a photograph | certain marks | of them on a lesion |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| microaneurysms | 4,150 | 57 % | 5,844 | 39 % | 11.7 | 34 | 59 % |
-| haemorrhages | 6,995 | 42 % | 4,169 | 65 % | 4.8 | 402 | 95 % |
-| hard exudates | 12,300 | 72 % | 10,419 | 66 % | 11.7 | 744 | 95 % |
-| cotton-wool spots | 296 | 53 % | 516 | 29 % | 1.2 | 23 | 100 % |
+| microaneurysms | 4,150 | 54 % | 5,239 | 42 % | 10.0 | 5 | 40 % |
+| haemorrhages | 6,995 | 40 % | 3,923 | 68 % | 4.1 | 94 | 96 % |
+| hard exudates | 12,300 | 70 % | 10,403 | 69 % | 10.5 | 551 | 96 % |
+| cotton-wool spots | 296 | 55 % | 534 | 28 % | 1.3 | 45 | 89 % |
 
-`lesions_deterministic.yaml`: one pass, from a probability of 0.2, smallest mark 16 pixels, limits 0.575 / 0.663 / 0.714 / 0.680.
+`lesions_deterministic.yaml`: one pass, from a probability of 0.2, smallest mark 16 pixels, limits 0.615 / 0.663 / 0.714 / 0.696.
 
 | | lesions drawn | found | marks | on a lesion | false marks a photograph | certain marks | of them on a lesion |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| microaneurysms | 4,150 | 50 % | 4,737 | 43 % | 8.8 | 161 | 83 % |
-| haemorrhages | 6,995 | 44 % | 4,513 | 62 % | 5.6 | 312 | 96 % |
-| hard exudates | 12,300 | 67 % | 8,855 | 72 % | 8.0 | 239 | 93 % |
-| cotton-wool spots | 296 | 54 % | 631 | 23 % | 1.6 | 28 | 79 % |
+| microaneurysms | 4,150 | 50 % | 4,737 | 43 % | 8.8 | 52 | 90 % |
+| haemorrhages | 6,995 | 44 % | 4,514 | 62 % | 5.6 | 312 | 96 % |
+| hard exudates | 12,300 | 67 % | 8,856 | 72 % | 8.0 | 239 | 93 % |
+| cotton-wool spots | 296 | 54 % | 631 | 23 % | 1.6 | 21 | 76 % |
 
-The Bayesian network's counts are those of the ten networks that seed 0 draws on the graphics card they were counted on (a
-GTX 1080 Ti). Another kind of machine draws ten others for the same seed, and its counts differ a little.
+The Bayesian network's counts are those of the ten networks that seed 0 draws on the graphics card they were counted on (an
+RTX 2080 Ti). Another kind of machine draws ten others for the same seed, and its counts differ a little.
 
-- **It overlooks lesions, and many marks are false.** The Bayesian network finds 60 % of the 23,741 drawn lesions and the
-  deterministic one 57 %. Of their marks 57 % and 61 % lie on a drawn lesion of their kind, which leaves 29 and 24 false marks a
-  photograph. Microaneurysms and cotton-wool spots are the weakest kinds. For both networks the validation photographs chose the
-  largest smallest mark that was tried (16 pixels), so what the network sees smaller than that gets no mark: the smallest
-  microaneurysms are among it.
-- **"Certain" holds for the mix of photographs it was set on, not for every source.** Of the Bayesian network's 1,203 certain
-  marks 94 % lie on a drawn lesion of their kind (deterministic: 92 % of 740). A certain mark of a kind on no drawn lesion of
-  that kind is carried by 3.6 % / 5.9 % / 3.9 % / 0.0 % of the test photographs (microaneurysms / haemorrhages / hard exudates /
-  cotton-wool spots; deterministic 3.0 % / 3.6 % / 1.6 % / 2.0 %), and by 12.8 % of them for one kind or another (9.8 %). By
-  source that is 8.9 % of DDR's test photographs, 9.4 % of MAPLES-DR's and 51.9 % of IDRiD's (deterministic 7.6 %, 11.3 %,
-  25.9 %). On IDRiD nearly all of it is haemorrhages: 15 certain marks on no drawn haemorrhage, in 13 of its 27 test photographs.
-  Only 11 of the 182 validation photographs are IDRiD's, so the limits say little about photographs like those. With photographs
-  of another camera or clinic, set the limits again on photographs of that kind.
+- **It overlooks lesions, and many marks are false.** The Bayesian network finds 58 % of the 23,741 drawn lesions and the
+  deterministic one 57 %. Of their marks 61 % and 61 % lie on a drawn lesion of their kind, which leaves 26 and 24 false marks a
+  photograph. Microaneurysms and cotton-wool spots are the weakest kinds. The validation photographs chose a smallest mark of
+  8 pixels for the Bayesian network and of 16, the largest that was tried, for the deterministic one: what a network sees
+  smaller than that gets no mark, and the smallest microaneurysms are among it.
+- **"Certain" is counted by photograph, and holds for photographs like those it was set on.** Of the Bayesian network's
+  695 certain marks 95 % lie on a drawn lesion of their kind (deterministic: 94 % of 624). A certain mark of a kind on no drawn
+  lesion of that kind is carried by 1.0 % / 1.3 % / 2.6 % / 1.6 % of the test photographs (microaneurysms / haemorrhages / hard exudates /
+  cotton-wool spots; deterministic 1.6 % / 3.6 % / 1.6 % / 1.6 %), and by 6.2 % of them for one kind or another (8.5 %). By
+  source that is 4.4 % of DDR's test photographs, 3.8 % of MAPLES-DR's and 25.9 % of IDRiD's (deterministic 6.7 %, 7.5 %,
+  25.9 %). On IDRiD most of it is haemorrhages: 4 certain marks on no drawn haemorrhage, in 4 of its 27 test
+  photographs (deterministic: 7, in 6).
+  - IDRiD's test photographs are full of lesions, so each carries many certain marks: 6.4 a photograph, against 2.2 in DDR's
+    (deterministic 5.7 and 1.8). The share of the certain marks that lie on a drawn lesion is not lower there (96 % on IDRiD,
+    95 % on DDR; deterministic 95 % and 94 %), but a photograph with many certain marks more often has one that is false.
+  - Limits cannot hold what the validation photographs do not show. IDRiD gave 11 of the 182, and at the limits that the
+    bound over all 182 alone would set, 2 of them had such a haemorrhage mark for the Bayesian network and 0 for the
+    deterministic one.
+  - What the rule for every source changed: for the Bayesian network the limits for microaneurysms (0.522 to 0.533) and
+    haemorrhages (0.582 to 0.711), for the deterministic one those for microaneurysms (0.575 to 0.615) and cotton-wool spots
+    (0.680 to 0.696).
+  - The Bayesian network's limits also depend on the weights that were drawn for the validation photographs. A second run of
+    the same calibration, with other draws, set 0.556 / 0.729 / 0.659 / 0.671, and with those 3.0 % of the test photographs
+    carried such a mark, and none of IDRiD's 27: on so few photographs the share of one source is that uncertain.
+  With photographs of another camera or clinic, set the limits again on photographs of that kind. For one source to hold 5 %
+  by itself with the bound that is used here, 86 of its photographs without such a mark are needed.
 - **What people drew differs from source to source**, so a "false" mark can be a lesion nobody drew, or one that was drawn as
-  another kind: of the Bayesian network's 8,958 false marks, 2,837 (32 %) lie on a drawn lesion of another kind, and of its
-  false marks for microaneurysms 2,295 of 3,565 (deterministic: 2,547 of 7,339, and 1,712 of 2,698).
+  another kind: of the Bayesian network's 7,868 false marks, 2,541 (32 %) lie on a drawn lesion of another kind, and of its
+  false marks for microaneurysms 2,029 of 3,035 (deterministic: 2,547 of 7,340, and 1,712 of 2,698).
 - **The posterior is nearly flat.** IVON's estimate of the Hessian, which gives every weight its variance, moved the same way
-  for nearly every weight: from its starting value of 1 to between 0.743 and 0.769 after the last stage, for all 24 million
-  weights. Their standard deviations (0.0016) are within 2 % of each other. The ten passes therefore differ by a change of the
+  for nearly every weight: from its starting value of 1 to between 0.746 and 0.771 after the last stage, for all 24 million
+  weights. Their standard deviations (0.0021) are within 2 % of each other. The ten passes therefore differ by a change of the
   same small size in every weight: the interval of a mark says how much the mark depends on such a change, not which weights the
-  photographs left open. The mean of the ten passes still scores a little higher than one pass at the mean weights (AUPR 0.491
-  against 0.477 on DDR's test photographs). Two settings that let the variances differ (a starting value of 0.1 with a faster
+  photographs left open. The mean of the ten passes still scores higher than one pass at the mean weights (AUPR 0.497
+  against 0.462 on DDR's test photographs). Two settings that let the variances differ (a starting value of 0.1 with a faster
   average of the estimate) lost 0.11 and 0.13 AUPR on DDR's validation photographs and were not used.
 - **Licences of the photographs.** DDR is under CC BY-NC-SA 4.0 and IDRiD under CC BY 4.0. The drawings of MAPLES-DR are under
   CC BY 4.0; its photographs are those of Messidor, which may not be passed on and not be used commercially without leave.
