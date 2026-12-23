@@ -29,7 +29,8 @@ about lesions that get no mark: a marking tool overlooks lesions.
 Where the validation images come from several sources (clinics, cameras, data sets), name the source of each (`sources`). A
 limit then also keeps every source by itself within `false_mark`, as counted on its own images: a source that plainly fails
 raises the limit for all. That is a guard and no promise, for a few images cannot show a share of 5 %; and of images from a
-source that the validation images do not hold, nothing is known at all.
+source that the validation images do not hold, nothing is known at all. Every image needs its source: images without one would
+be held together as one source of their own, which no clinic or camera is, and are refused.
 
 Limits and the draws of a Bayesian network. Limits set with a seed (the same weights drawn for every image) are those of the
 networks that seed draws on that kind of device: with another seed, without one, or on another kind of device (the same seed
@@ -127,22 +128,38 @@ def low_end(mark):
     return mark['p'] if mark['low'] is None else mark['low']
 
 
+def named(sources, images):
+    """the source of every image as text ([images]), or None where no sources are given. Refused: sources that are not one name
+    for every image (fewer or more of them; one text, whose letters would be taken for names; a dict, whose keys would be), and an
+    image without a source (None, NaN, an empty name): such images would be held together as one source called 'None'. Names are
+    held as text: the number 1 and the text '1' are one source."""
+    if sources is None:
+        return None
+    if isinstance(sources, (str, bytes, dict)) or not hasattr(sources, '__len__'):
+        raise ValueError('sources: one name for every image, as a list; got %s' % type(sources).__name__)
+    if len(sources) != images:
+        raise ValueError('%d sources for %d images: name the source of every image' % (len(sources), images))
+    names = [None if source is None or source != source else str(source).strip() for source in sources]     # source != source: NaN
+    if not all(names):
+        raise ValueError('%d of the %d images have no source: name the source of every image (images without one would be held '
+                         'together as a source of their own)' % (sum(not name for name in names), images))
+    return np.asarray(names)
+
+
 def mark_limits(worst, false_mark=0.05, delta=0.05, sources=None):
     """The limits of 'certain', one per kind; None where no limit of the grid can be shown to hold: no mark of that kind is certain.
 
     worst    [n, kinds]: for every validation image and kind, the highest low end (low_end) among its marks that lie on NO drawn
              lesion of the kind; -inf (or nan) where it has no such mark. One image per person.
-    sources  [n], or None: the source of every image, where they come from several
+    sources  [n], or None: the source of every image, where they come from several (named: every image needs one)
     With a limit t an image has a false certain mark exactly if its worst >= t. The limit is the smallest t of GRID at which the
     upper bound of the share of such images, at confidence 1 - delta / kinds, is at most false_mark; and at which, of the images
     of every source by itself, no more than the share false_mark have one (of 11 images: none)."""
     worst = np.asarray(worst, dtype=np.float64)
     if worst.ndim != 2:
         raise ValueError('expected worst [images, kinds], got %s' % (worst.shape,))
-    if sources is not None and len(sources) != len(worst):
-        raise ValueError('%d sources for %d images: name the source of every image' % (len(sources), len(worst)))
+    names = named(sources, len(worst))
     worst, out = np.where(np.isnan(worst), -np.inf, worst), []
-    names = None if sources is None else np.asarray([str(s) for s in sources])
     for k in range(worst.shape[1]):
         wrong = (worst[:, k][:, None] >= GRID).sum(0)
         fine = C.upper_bound(wrong, len(worst), delta / worst.shape[1]) <= false_mark
@@ -313,8 +330,8 @@ class SegmentationTool(MedicalTool):
         then say how many images each source gave."""
         worst = np.asarray(worst, dtype=np.float64)
         limits = mark_limits(worst, false_mark, delta, sources)
-        names = None if sources is None else [str(source) for source in sources]
-        counted = {} if names is None else dict(sources={name: names.count(name) for name in sorted(set(names))})
+        names = named(sources, len(worst))
+        counted = {} if names is None else dict(sources={str(name): int((names == name).sum()) for name in sorted(set(names))})
         return self.use_limits(dict(made_from=self.made_from(), validated=True, images=int(len(worst)), samples=passes if passes is not None else self.own_passes, level=self.level,
                                     allowed=dict(false_mark=false_mark, delta=delta), kinds=dict(zip(self.kinds, limits)), **counted))
 
@@ -333,6 +350,11 @@ class SegmentationTool(MedicalTool):
         if None not in (limits.get('samples'), self.own_passes) and limits['samples'] != self.own_passes:
             raise ValueError('%s: these limits were set with %d passes per image, and the tool reads with %d. An interval of other passes is another '
                              'interval, and one pass has none: calibrate again.' % (self.name, limits['samples'], self.own_passes))
+        told = limits.get('sources')
+        if told is not None and not (isinstance(told, dict) and told and all(isinstance(n, int) and not isinstance(n, bool) and n > 0 for n in told.values())
+                                     and limits.get('images') in (None, sum(told.values()))):
+            raise ValueError('%s: the sources of these limits (%r) are not the number of validation images of every source, which add up to their %s images: '
+                             'calibrate again.' % (self.name, told, limits.get('images')))
         if with_seed and with_seed != self.draws:
             raise ValueError('%s: these limits were set with %s, and the tool reads with %s: set them again with the same seed on the same kind of device. '
                              'Or set them without a seed: such limits are taken with every seed and on every kind of device.'
@@ -409,9 +431,10 @@ class SegmentationTool(MedicalTool):
         if self.limits:
             answer['certain_means'] = ('on validation images, at most %g %% had a certain mark where no lesion of the kind was drawn' % (100 * self.limits['allowed']['false_mark'])
                                        if self.validated else 'limits set by hand, not validated')
-            if self.validated and self.limits.get('sources'):                    # held source by source too: said, with what it does not cover
-                answer['certain_means'] += (', and at most %g %% of those of each of their %d sources; of images from another source nothing is known'
-                                            % (100 * self.limits['allowed']['false_mark'], len(self.limits['sources'])))
+            if self.validated and len(self.limits.get('sources') or ()) > 1:     # held source by source too: said, with what it does not cover.
+                # No count of the sources here: a whole number in the answer is one that a report may quote as a count of marks
+                answer['certain_means'] += (', and at most %g %% of those of each of their sources by itself; of images from another source nothing is known'
+                                            % (100 * self.limits['allowed']['false_mark']))
         answer['how_to_read'] = 'A mark shows where to look, it is no diagnosis. The tool overlooks lesions and marks things that are none: look at each place yourself.'
         return answer
 
