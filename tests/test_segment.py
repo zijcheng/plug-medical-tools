@@ -361,6 +361,8 @@ def test_a_call_that_is_not_answered_is_told_whether_the_tool_or_the_case_was_wr
     # arguments that broke off are read as none: the call may have named this case, and is not told that it named another
     broken = Agent(ScriptedLLM([{'content': '', 'tool_calls': [{'name': 'mark_lesions', 'arguments': None}]}]), [marker(), classifier()], max_turns=1).run(photograph(BRIGHT), case_id='1')
     assert 'names no case that could be read; call mark_lesions again' in [m['content'] for m in broken['messages'] if m['role'] == 'tool'][0]
+    empty = Agent(ScriptedLLM([call('classify_lesion', case_id='')]), [marker(), classifier()], max_turns=1).run(photograph(BRIGHT), case_id='1')
+    assert 'names no case that could be read; call classify_lesion again' in [m['content'] for m in empty['messages'] if m['role'] == 'tool'][0]      # an empty name is none
     # before the look, the tools are those that mark: the classifier is none of them yet
     result, llm = with_report([SEES, WRITES], [call('classify_lesion', case_id='1')] + script[3:])
     look = llm.asked[2][1]

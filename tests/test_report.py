@@ -83,13 +83,16 @@ PLANS = 'The disc is on the left. There are bright deposits around the macula.\n
 
 
 def test_a_part_that_is_the_task_said_over_is_no_answer():
-    # MedGemma 2 E4B, 2026-12-23: its turn was cut while it still planned, and the task of the part was all that stood under its name
+    # MedGemma 2 E4B, 2026-12-23, quoted the task of a part in a check after its report. Here the task is all that stands under the name
     task = 'the lesions of your list, each with its place and whether it is clear or possible. If the list is empty, write that you saw none'
     assert R.said_over('findings', task) and R.said_over('findings', 'The lesions of your list, each with its place and whether it is clear or possible, are these.')
     assert R.said_over('measured', 'the probability and its variance, and in plain words how sure that is.')
     assert R.said_over('assessment', 'What follows from both together. Say which lesions of your list support the measured result')
     assert R.said_over('assessment', 'say which lesions of your list support the measured result and which speak against it')      # words from the middle of the task
+    assert R.said_over('findings', 'Whether it is clear or possible.')                                                 # six words of the task in their order: the task
+    assert R.said_over('measured', 'I must write the probability and its variance, and in plain words how sure that is.')      # its first sentence, wherever it stands
     for part, answer in (('findings', 'Hard exudates are clear around the macula.'), ('findings', 'The list is empty: I saw none.'), ('findings', 'It is clear.'),
+                         ('findings', 'It is clear or possible.'),                                                 # five words of the task: an answer may be that short
                          ('measured', 'The probability is 90 % with a variance of 0.0002, which is very sure.'),
                          ('assessment', 'The two do not fit, and I do not decide for one of them.')):
         assert not R.said_over(part, answer), answer
@@ -183,6 +186,8 @@ def test_the_notes_are_read_whatever_their_spelling():
     assert R.notes('LESION: hard exudates lower right', SIGNS)[1] == [dict(sign='hard exudates lower right', place='', clear=False)]       # four words: still one
     assert R.notes('LESION: pale patch lower right', SIGNS)[1] == [dict(sign='pale patch lower right', place='', clear=False)]             # also where they begin with no name it was given
     assert R.notes('- Lesions: The tool marked some areas.', SIGNS)[1] is None                                     # five: a sentence
+    for sentence in ('Notable dark blots across the lower half', 'Otherwise the retina looks unremarkable to me'):
+        assert R.notes('LESION: ' + sentence, SIGNS)[1] is None, sentence                                          # "Notable" is not "not", "Otherwise" not the name "other"
     # commas for its bars: a longer line that begins with a name it was given to use is a line of the list, kept as it was written
     assert R.notes('LESION: hard exudates, lower left, clear', SIGNS)[1] == [dict(sign='hard exudates, lower left, clear', place='', clear=False)]
     assert R.notes('LESION: hard exudates | centre | clear\nLESION: haemorrhages - lower left - possible', SIGNS)[1] == [
@@ -218,6 +223,18 @@ def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
     assert R.parts_of(whole + '\nASSESSMENT:')['assessment'] == 'Both fit.'
     assert R.parts_of(whole + '\nFINDINGS: I saw two spots (both clear).')['findings'] == 'I saw two spots (both clear).'      # a whole sentence: the last
     assert R.parts_of('FINDINGS: I saw') == dict(findings='I saw', measured='', assessment='')                              # the only text under its name stays
+    # only the last text of all can have been cut by the end of the turn: parts that end without a full stop displace the task said over
+    over = '- FINDINGS: List the lesions found, each with its place.\n- MEASURED: Probability and variance.\n- ASSESSMENT: What follows from both.\n'
+    assert R.parts_of(over + 'FINDINGS: A spot in the centre, clear\nMEASURED: 0.9, sure\nASSESSMENT: Both fit.') == dict(
+        findings='A spot in the centre, clear', measured='0.9, sure', assessment='Both fit.')
+    # a sentence may end with ! or ?, and behind its full stop with a quotation mark: such a last text is whole
+    assert R.parts_of(whole + '\nFINDINGS: I saw what the tool calls "two spots."')['findings'] == 'I saw what the tool calls "two spots."'
+    assert R.parts_of(whole + '\nASSESSMENT: Do both fit? They do!')['assessment'] == 'Do both fit? They do!'
+    # a part that the answer did not reach again is missing, wherever the answer ended: after its FINDINGS, both parts that follow;
+    # and where it began again with MEASURED, the ASSESSMENT that stands before that
+    assert R.parts_of(said.rsplit('\n', 2)[0]) == dict(findings='A spot in the centre, clear.', measured='', assessment='')
+    again = 'FINDINGS: I saw none.\nMEASURED: Probability and variance.\nASSESSMENT: What follows from both.\nMEASURED: 0.9, sure.'
+    assert R.parts_of(again) == dict(findings='I saw none.', measured='0.9, sure.', assessment='')
     # After its report the model may think on ('... diabetic retinopathy.\n\nWait, the user asked for "one to three short sentences ...':
     # seven of its 31 recorded reports of 2026-12-23 ended so). A part is one paragraph, the first under its name that says anything
     fits = dict(findings='I saw none.', measured='0.9, sure.', assessment='Both fit.')
@@ -227,6 +244,8 @@ def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
     assert R.parts_of(whole + ' Wait, the') == fits
     assert R.parts_of(said + ' Wait, the prompt says "no')['assessment'] == 'Both fit.'
     assert R.parts_of(whole + '\nFINDINGS: I saw two. And a third') == fits                                                # a second start keeps the part that was whole
+    assert R.parts_of(again + '\nASSESSMENT: Both fit. Wait, the') == fits                                                 # of an earlier start is also what stands before a new MEASURED
+    assert R.parts_of('FINDINGS: I saw none. The retina looks healthy. Wait, the')['findings'] == 'I saw none. The retina looks healthy.'      # all the sentences it finished
     # the task in its own words, quoted in a check after the report, displaces nothing; said over before the answer, the answer displaces it
     tasks = re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', R.REPORT)
     assert len(tasks) == 3 and R.parts_of(whole + '\n\nFinal check of the instructions:\n' + '\n'.join('* %s: %s' % task for task in tasks)) == fits
@@ -413,6 +432,13 @@ def test_a_turn_in_words_tells_the_server_so(monkeypatch):
     assert [m['role'] for m in bodies[2]['messages']] == ['user', 'assistant', 'tool', 'user']
     OpenAIServer('http://localhost:8080/v1', 'google/medgemma-2-E4B-it', thinking=False).say(after)        # whoever switched it off keeps it off
     assert bodies[3]['chat_template_kwargs'] == {'enable_thinking': False} and 'reasoning_budget_tokens' not in bodies[3] and bodies[3]['max_tokens'] == 1024
+    # wherever in the conversation the tool answered: the report is written two turns after the marks
+    words = [{'role': 'assistant', 'content': 'LESION: none'}, {'role': 'user', 'content': 'z'}]
+    server.say(after + words)
+    assert 'chat_template_kwargs' not in bodies[4] and 'reasoning_budget_tokens' not in bodies[4] and bodies[4]['max_tokens'] == 1024
+    # and only a tool's answer does it: after words of the model's own, a turn in words is written as before
+    server.say(after[:1] + words)
+    assert bodies[5]['chat_template_kwargs'] == {'enable_thinking': False} and bodies[5]['reasoning_budget_tokens'] == 0 and bodies[5]['max_tokens'] == L.SAID
 
 
 def test_the_page_writes_reports_unless_it_is_told_not_to(tmp_path, monkeypatch):

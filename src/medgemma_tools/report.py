@@ -100,8 +100,8 @@ def plain(name):
 
 
 # The task of each part in plain words, and its first sentence: a part that is those words is the task said over, and no answer.
-# MedGemma 2 E4B, 2026-12-23: its turn was cut while it still planned, and 'FINDINGS: the lesions of your list, each with its place
-# ...' was all that stood under that name
+# MedGemma 2 E4B, 2026-12-23: after its report it checked itself against the task and quoted it, 'FINDINGS: the lesions of your list,
+# each with its place ...', where its turn ended
 TASK = {name.lower(): plain(task) for name, task in re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', REPORT)}
 TASK_BEGINS = {name.lower(): plain(task.split('. ')[0]) for name, task in re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', REPORT)}
 

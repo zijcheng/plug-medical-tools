@@ -60,11 +60,12 @@ NO_CALL = 'Use the tools. The case ends with a call of submit_decision.'
 MARKED = 'The same image with the marks of %s drawn in. A mark shows where to look: look at each place, then go on.'
 LOOK_FIRST = 'look at the image with the marks first, then call again'
 
-# ... and about a decision that is not well formed, where it has a second try. What is wrong, never which list is the right one.
-# What a call is told that cannot be answered: it names no tool of the run, or not the case of the run. With the call that can be
+# What a call is told that cannot be answered: that it names no tool of the run, or not the case of the run, and the call that can be
 NO_TOOL = 'no tool %s here; the tools are %s'
 OTHER_CASE = 'this is case %s, and the call names %s; call %s again with case_id "%s"'
 NO_CASE, ANOTHER = 'no case that could be read', 'another'                       # what the call names, in OTHER_CASE
+
+# What it is told about a decision that is not well formed, where it has a second try: what is wrong, never which list is the right one
 AGAIN = 'This is no decision: %s. Put every finding into exactly one of the two lists, findings_present or findings_absent, and call submit_decision again.'
 
 
