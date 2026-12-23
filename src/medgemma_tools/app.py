@@ -28,7 +28,8 @@ import webbrowser
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from .install import NAME, Stopped, alive, command_with, default_home, end_left_behind, end_process, end_running, hold, of_mac, of_ours, read, update, write
+from .install import (NAME, Stopped, alive, command_with, default_home, end_left_behind, end_process, end_running, has_weights, hold, of_mac, of_ours, read,
+                      take_over, update, write)
 
 PORT = 47800                                                     # of the page, where it is free: a bookmark holds from one start to the next
 IDLE = 600                                                       # seconds without an image after which MedGemma 2 leaves the memory
@@ -52,10 +53,10 @@ class Engine:
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             self.address = 'http://127.0.0.1:%d' % probe.getsockname()[1]
-        self.log = log
+        self.log = log                                           # errors alone, -lv 1: a warning can hold what MedGemma wrote about an image
         with open(log, 'wb') as out:
             self.process = subprocess.Popen([program, '-m', model, '--mmproj', eyes, *OPTIONS, '--host', '127.0.0.1', '--port', self.address.rpartition(':')[2],
-                                             '--sleep-idle-seconds', str(idle), '--no-ui', '--offline', '-lv', '2'], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+                                             '--sleep-idle-seconds', str(idle), '--no-ui', '--offline', '-lv', '1'], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
 
     def wait(self):
         """True when it can answer, False if it has ended instead"""
@@ -81,22 +82,31 @@ class Engine:
             self.process.wait()
 
 
+def keepers():
+    """the programs that keep this laptop awake for as long as they run. Each ends with this app, also if that is killed"""
+    if platform.system() == 'Darwin':
+        return [[of_mac('caffeinate'), '-i', '-w', str(os.getpid())]]
+    ours = ['tail', '--pid=%d' % os.getpid(), '-f', '/dev/null']     # GNOME goes by the first, the other desktops and systemd by the second
+    ways = [['gnome-session-inhibit', '--inhibit', 'idle:suspend', '--reason', 'An image is being read'], ['systemd-inhibit', '--what=idle:sleep', '--who=' + NAME, '--why=An image is being read']]
+    return [way + ours for way in ways if shutil.which(way[0])] if platform.system() == 'Linux' else []
+
+
 @contextmanager
 def awake():
     """The laptop does not fall asleep while an image is read: that takes minutes in which nobody touches it"""
-    system, keeper = platform.system(), None
-    if system == 'Darwin':
-        keeper = subprocess.Popen([of_mac('caffeinate'), '-i', '-w', str(os.getpid())])
-    elif system == 'Windows':
+    windows = platform.system() == 'Windows'
+    if windows:
         import ctypes
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+    at_work = [subprocess.Popen(keeper, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True) for keeper in keepers()]
     try:
         yield
     finally:
-        if keeper:
-            keeper.terminate()
+        for keeper in at_work:
+            with suppress(ProcessLookupError, PermissionError):  # it has ended by itself: this desktop does not know it
+                os.killpg(keeper.pid, signal.SIGTERM)            # with the `tail` behind it
             keeper.wait()
-        elif system == 'Windows':
+        if windows:
             ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
 
 
@@ -209,13 +219,15 @@ def serve(home, owner=None, browser=True, engine=Engine):
             port = 0
         httpd, cases, address = server(agent, '127.0.0.1', port, settings['key'], examples=examples_of(settings['tool']),
                                        foot=foot_of(home, tool, settings))
-        cases.way, cases.starting = 'It is read on this laptop and goes nowhere else. The report is kept for an hour: print it to keep it.', 'MedGemma 2 is starting, which can take a minute. '
+        cases.way, cases.starting = 'It is read on this laptop and goes nowhere else. Leave the laptop open and plugged in meanwhile. The report is kept for an hour: print it to keep it.', 'MedGemma 2 is starting, which can take a minute. '
 
         def end():
             threading.Thread(target=httpd.shutdown).start()
             return 'The app has ended. This page can be closed.', None
 
         def renew():
+            if cases.unread():                                   # the app ends for an update, and the image would be gone with it
+                return 'An image is being read. Press Update again when its report is there.', None
             with one:                                            # a second press waits for what the first one brings
                 if not updating or updating[-1].poll() is not None:
                     try:
@@ -289,38 +301,44 @@ def main(argv=None):
         lock = hold(home / 'app.lock', wait=5 if ended else 0)
         if lock is None:                                         # its page did not answer: it hangs, or is still starting
             ended = end_process(home)
-            end_left_behind(home)
-        else:
+        end_left_behind(home)                                    # also where the app was killed before, and its MedGemma stayed
+        if lock is not None:
             lock.close()
         print('The app has been ended.' if ended else 'The app is not running.' if lock else 'The app does not end. Restart the laptop.')
         return
 
     def fail(why):
         """the reason where it can be read: the icon of a Mac shows the file, and a window waits before it closes"""
-        (home / 'problem.txt').write_text(why, encoding='utf-8')
+        with suppress(OSError):                                  # on a full disk the window still says it
+            (home / 'problem.txt').write_text(why, encoding='utf-8')
         if a.window:
             print('\n' + why, flush=True)
             with suppress(EOFError, KeyboardInterrupt):
                 input('Press Enter to close this window.')
             raise SystemExit(1)
         raise SystemExit(why)
+    lock = None
     if a.tool:
         from .cards import tool_from_card
         card, settings = Path(a.tool).expanduser().absolute(), read(home / 'settings.json')
         if not card.is_file():
             raise SystemExit('There is no card at %s' % card)
-        kept = (settings.get('environment') or {}) if settings.get('tool') == str(card) else {}      # the icon does not know what is set in this terminal
-        named = {name: os.environ[name] for name in re.findall(r'\$\{(\w+)\}', card.read_text(encoding='utf-8')) if name in os.environ}
-        environment = of_ours(home).get(card, {**kept, **named})
-        os.environ.update(environment)
+        kept = (settings.get('environment') or {}) if settings.get('tool') == str(card) else {}
         try:
+            environment = of_ours(home, card)
+            if environment is None:                              # the icon does not know what is set in this terminal
+                environment = {**kept, **{name: os.environ[name] for name in re.findall(r'\$\{(\w+)\}', card.read_text(encoding='utf-8')) if name in os.environ}}
+            os.environ.update(environment)
             tool_from_card(card)                                 # before it is kept: one that cannot be used would stop every later start
         except Exception as failed:
             raise SystemExit('%s cannot be used, and nothing has been changed. %s: %s' % (card, type(failed).__name__, failed))
-        end_running(home)
+        try:
+            lock = take_over(home)                               # also from an app that is still loading the classifier before
+        except Stopped as why:
+            raise SystemExit(str(why))
         write(home / 'settings.json', dict(settings, tool=str(card), environment=environment))
     (home / 'problem.txt').unlink(missing_ok=True)
-    lock, until = hold(home / 'app.lock', wait=10 if a.tool else 0), time.monotonic() + 60
+    lock, until = lock or hold(home / 'app.lock'), time.monotonic() + 60
     while lock is None:                                          # another one runs, is starting or is ending, or its files are being replaced
         if busy():
             fail(BUSY + ' It opens by itself when it is ready.')
@@ -333,10 +351,10 @@ def main(argv=None):
         with lock:
             serve(home, a.owner, browser=not a.no_browser)
     except Exception as failed:
-        card, ours = Path(read(home / 'settings.json').get('tool') or ''), of_ours(home)
-        back = None if card in ours else next((one for one in ours if one.is_file()), None)
+        card, back = read(home / 'settings.json').get('tool') or '', home / ('eye' if has_weights(home) else 'practice') / 'tool.yaml'
         fail((str(failed) if isinstance(failed, Stopped) else '%s could not start. %s: %s' % (NAME, type(failed).__name__, failed))
-             + ('\n\nIt was started with your classifier %s. To go back to the one it came with:\n%s' % (card, command_with(home, '--tool "%s"' % back)) if back else ''))
+             + ('\n\nIt was started with your classifier %s. To go back to the one it came with:\n%s' % (card, command_with(home, '--tool "%s"' % back))
+                if of_ours(home, card) is None and back.is_file() else ''))
 
 
 if __name__ == '__main__':

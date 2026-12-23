@@ -21,6 +21,7 @@ import pytest
 from helpers import BRIGHT, png
 from medgemma_tools import MockLLM
 from medgemma_tools import app as A
+from medgemma_tools import cards
 from medgemma_tools import install as I  # noqa: E741
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -147,6 +148,7 @@ def test_an_example_is_read_from_the_click_to_the_card(home):
     assert 'Reported: lesion' in page and os.environ['NAMED_BY_THE_APP'] == 'yes'
     started = (home / 'medgemma.log').read_text(encoding='utf-8')
     assert ' --host 127.0.0.1 ' in started and ' --offline ' in started and ' --sleep-idle-seconds 600 ' in started       # nobody else is answered, nothing is fetched
+    assert ' -lv 1\n' in started                                             # its warnings can hold words about an image, and this file stays
     assert ask(address + 'example/1', 'PUT', b'')[0] == 404 and ask(address.replace(KEY, 'another') + 'stop', 'PUT', b'')[0] == 404 and not app.over()
     assert I.end_running(home) and app.ended() and not app.failed
 
@@ -254,6 +256,31 @@ def test_a_classifier_of_ones_own_is_kept(home, tmp_path, monkeypatch, capsys):
     assert 'not running' in capsys.readouterr().out
 
 
+def test_a_card_that_is_no_text_is_refused_like_any_other(home, monkeypatch):
+    monkeypatch.setattr(A, 'home_of', lambda: home)
+    own, before = home / 'tool' / 'own.yaml', I.read(home / 'settings.json')
+    own.write_bytes(CARD.encode('utf-16'))                                   # as the older PowerShell writes with >
+    with pytest.raises(SystemExit, match='own.yaml cannot be used, and nothing has been changed. UnicodeDecodeError'):
+        A.main(['--tool', str(own)])
+    assert I.read(home / 'settings.json') == before
+
+
+def test_a_classifier_named_while_the_app_is_loading_takes_its_place(home, monkeypatch):
+    monkeypatch.setattr(A, 'home_of', lambda: home)
+    own, served, shown, load = home / 'tool' / 'own.yaml', [], [], cards.tool_from_card
+    own.write_text(CARD, encoding='utf-8')
+    monkeypatch.setattr(cards, 'tool_from_card', lambda card, **how: (time.sleep(0 if Path(card) == own else 2), load(card, **how))[1])
+    app, lock = Running(home), I.hold(home / 'app.lock')
+    threading.Thread(target=lambda: (app.thread.join(), lock.close()), daemon=True).start()      # with its process goes its lock
+    while not app.engines:
+        time.sleep(0.01)
+    assert not (home / 'running.json').exists()                              # it loads the classifier before, and has no page yet
+    monkeypatch.setattr(A, 'open_browser', shown.append)
+    monkeypatch.setattr(A, 'serve', lambda *a, **k: served.append((I.read(home / 'settings.json')['tool'], I.hold(home / 'app.lock'))))
+    A.main(['--tool', str(own)])
+    assert app.ended() and shown == [] and served == [(str(own), None)]      # not the page of the other one, but an app of its own, which holds the lock
+
+
 def test_what_a_card_names_in_the_terminal_is_there_at_the_next_click(home, tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'home_of', lambda: home)
     monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
@@ -270,9 +297,15 @@ def test_what_a_card_names_in_the_terminal_is_there_at_the_next_click(home, tmp_
     def fails(*args, **how):
         raise RuntimeError('it is gone')
     monkeypatch.setattr(A, 'serve', fails)
-    with pytest.raises(SystemExit) as ended:
-        A.main([])
-    assert 'with your classifier %s' % (mine / 'tool.yaml') in str(ended.value) and str(ended.value).endswith('app --tool "%s"' % practice)      # the way back
+    eye = home / 'eye'
+    eye.mkdir()
+    (eye / 'tool.yaml').write_text(CARD, encoding='utf-8')                   # an install of the eye classifier that got no weights leaves its card
+    for names, back in ((), practice), (I.WEIGHTS[:2], eye / 'tool.yaml'):
+        for name in names:
+            (eye / name).write_bytes(b'')
+        with pytest.raises(SystemExit) as ended:
+            A.main([])
+        assert 'with your classifier %s' % (mine / 'tool.yaml') in str(ended.value) and str(ended.value).endswith('app --tool "%s"' % back)      # the way back
     monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
     A.main(['--tool', str(practice)])
     assert I.read(home / 'settings.json')['environment'] == {} and I.read(home / 'settings.json')['tool'] == str(practice)
@@ -334,6 +367,13 @@ def test_a_window_does_not_close_with_the_reason_in_it(home, monkeypatch, capsys
         A.main(['--window'])
     assert ended.value.code == 1 and asked == ['Press Enter to close this window.'] and 'Is there enough memory?' in capsys.readouterr().out
 
+    def full(*args, **how):
+        raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(Path, 'write_text', full)                            # problem.txt cannot be written: the window says it all the same
+    with pytest.raises(SystemExit):
+        A.main(['--window'])
+    assert len(asked) == 2 and 'Is there enough memory?' in capsys.readouterr().out
+
 
 def test_update_pressed_twice_is_one_update(home, monkeypatch):
     class Installer:
@@ -355,7 +395,30 @@ def test_update_pressed_twice_is_one_update(home, monkeypatch):
     assert I.end_running(home) and app.ended()
 
 
-def test_medgemma_of_an_app_that_was_killed_is_ended(home):
+def test_update_does_not_end_the_app_while_an_image_is_read(home, monkeypatch):
+    go, started = threading.Event(), []
+
+    class Slow(MockLLM):
+        def __call__(self, messages, tools):
+            go.wait(20)
+            return MockLLM.__call__(self, messages, tools)
+    monkeypatch.setattr('medgemma_tools.llm.OpenAIServer', lambda url, model: Slow())
+    monkeypatch.setattr(A, 'update', lambda where: started.append(where))
+    app = Running(home)
+    address = app.address()
+    assert ask(address + 'example/0', 'PUT', b'')[0] == 201
+    assert ask(address + 'update', 'PUT', b'')[2] == 'An image is being read. Press Update again when its report is there.' and started == []
+    go.set()
+    for _ in range(200):
+        said = ask(address + 'update', 'PUT', b'')[2]
+        if 'is being read' not in said:
+            break
+        time.sleep(0.05)
+    assert said == 'This is the newest version.' and started == [home]
+    assert I.end_running(home) and app.ended()
+
+
+def test_medgemma_of_an_app_that_was_killed_is_ended(home, monkeypatch, capsys):
     left = subprocess.Popen([sys.executable, '-c', 'import socket, time; s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1], flush=True); time.sleep(60)'], stdout=subprocess.PIPE)
     port = int(left.stdout.readline())
     other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
@@ -366,8 +429,9 @@ def test_medgemma_of_an_app_that_was_killed_is_ended(home):
             A.end_left_behind(home)
         assert other.poll() is None and not (home / 'engine.json').exists()
         I.write(home / 'engine.json', dict(address='http://127.0.0.1:%d' % port, pid=left.pid))
-        A.end_left_behind(home)
-        assert left.wait(10) is not None and other.poll() is None
+        monkeypatch.setattr(A, 'home_of', lambda: home)
+        A.main(['--stop'])                                                   # the app itself is gone
+        assert left.wait(10) is not None and other.poll() is None and 'not running' in capsys.readouterr().out
     finally:
         for process in (left, other):
             process.kill()
@@ -391,6 +455,34 @@ def test_without_the_install_it_says_where_to_get_it(tmp_path, monkeypatch):
     monkeypatch.setattr(A, 'home_of', lambda: tmp_path)
     with pytest.raises(SystemExit, match='not installed on this laptop'):
         A.main([])
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows is asked by a call, and starts nothing')
+def test_the_laptop_is_kept_awake_while_an_image_is_read(tmp_path, monkeypatch):
+    """by whatever program this desktop goes by. It ends with the reading, and so does what it runs"""
+    monkeypatch.undo()
+    for name in ('gnome-session-inhibit', 'systemd-inhibit'):
+        (tmp_path / name).write_text('#!/bin/sh\necho "$@" > "$0.asked"\nsleep 60 &\necho $! > "$0.runs"\nwait\n', encoding='utf-8')
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv('PATH', '%s:%s' % (tmp_path, os.environ['PATH']))
+    monkeypatch.setattr(A.platform, 'system', lambda: 'Linux')
+
+    def runs(name):
+        for _ in range(100):
+            if (tmp_path / (name + '.runs')).is_file() and (tmp_path / (name + '.runs')).read_text(encoding='utf-8').strip():
+                return int((tmp_path / (name + '.runs')).read_text(encoding='utf-8'))
+            time.sleep(0.05)
+    with A.awake():
+        numbers = [runs(name) for name in ('gnome-session-inhibit', 'systemd-inhibit')]
+        assert all(I.alive(n) for n in numbers)
+    for _ in range(100):
+        if not any(I.alive(n) for n in numbers):
+            break
+        time.sleep(0.05)
+    assert not any(I.alive(n) for n in numbers)
+    assert '--inhibit idle:suspend ' in (tmp_path / 'gnome-session-inhibit.asked').read_text(encoding='utf-8') and '--what=idle:sleep ' in (tmp_path / 'systemd-inhibit.asked').read_text(encoding='utf-8')
+    monkeypatch.setenv('PATH', str(tmp_path / 'nothing here'))
+    assert A.keepers() == []                                                 # a system without either still reads the image
 
 
 def test_medgemma_is_run_as_everywhere_else():

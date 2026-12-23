@@ -105,7 +105,8 @@ def test_a_network_that_opens_https_is_named_and_not_asked_again(tmp_path, monke
         tried.append(args)
         raise I.urllib.error.URLError('[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate')
     monkeypatch.setattr(I.urllib.request, 'urlopen', refuses)
-    with pytest.raises(I.Stopped, match='from example.org. This network opens https connections with a certificate of its own.*SSL_CERT_FILE='):
+    why = 'Windows does not know the certificate' if os.name == 'nt' else 'This network opens https connections with a certificate of its own.*SSL_CERT_FILE='
+    with pytest.raises(I.Stopped, match='from example.org. ' + why):
         I.fetch('https://example.org/file', tmp_path / 'file', 1, SUM, pause=60)
     assert len(tried) == 1
 
@@ -135,6 +136,7 @@ def test_what_a_virus_scanner_still_reads_is_renamed_a_moment_later(monkeypatch)
                 raise PermissionError('in use')
             return new
     with monkeypatch.context() as m:
+        m.setattr(I.os, 'name', 'posix')
         with pytest.raises(PermissionError):
             I.rename(Read(), 'new')                                          # elsewhere it means what it says
         m.setattr(I.os, 'name', 'nt')
@@ -602,9 +604,39 @@ def test_new_weights_do_not_go_by_old_limits(eye):
     assert (newer / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights' and not (home / 'eye.new').exists()
 
 
+def test_weights_that_are_trained_on_where_they_are_do_not_change_the_app(eye):
+    home, folder, newer = eye
+    for name in I.WEIGHTS[:2]:
+        (newer / name).write_text('new ' + name, encoding='utf-8')
+    I.get_eye(home, 'python', str(newer), None)
+    (folder / 'tool.known.npz').write_text('made here', encoding='utf-8')
+    (newer / 'weights_s3.pt').write_text('trained on', encoding='utf-8')     # saved into the same file, as torch.save does
+    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt'
+    I.get_eye(home, 'python', str(newer), None)
+    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'trained on' and not (folder / 'tool.known.npz').exists()
+
+
 def test_the_weights_may_come_from_where_they_are(eye):
     home, folder, _ = eye
     I.get_eye(home, 'python', str(folder), None)
+    assert [(folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS] == ['old ' + name for name in I.WEIGHTS]
+
+
+def download(to, name, text):
+    """as Hugging Face's program does it: a new file takes the name, and a note beside it says what it is"""
+    notes = to / '.cache' / 'huggingface' / 'download'
+    notes.mkdir(parents=True, exist_ok=True)
+    (notes / (name + '.incomplete')).write_text(text, encoding='utf-8')
+    os.replace(notes / (name + '.incomplete'), to / name)
+    (notes / (name + '.metadata')).write_text('which version', encoding='utf-8')
+
+
+def test_limits_without_their_weights_change_nothing(eye, monkeypatch):
+    """a repository that holds limits.json, and no weights yet: its limits must not vouch for the weights that are there"""
+    home, folder, _ = eye
+    monkeypatch.setattr(I, 'run', lambda command, trouble, **how: download(home / 'eye.new', 'limits.json', 'limits of others') if command[0] == 'hf' else None)
+    with pytest.raises(I.Stopped, match='OWNER/OTHER holds no weights_s3.pt'):
+        I.get_eye(home, 'python', 'OWNER/OTHER', ['hf'])
     assert [(folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS] == ['old ' + name for name in I.WEIGHTS]
 
 
@@ -615,9 +647,9 @@ def test_weights_from_hugging_face_are_gathered_beside_the_old_ones(eye, monkeyp
     def run(command, trouble, **how):
         if command[0] == 'hf':
             to = Path(command[command.index('--local-dir') + 1])
-            asked.append((command[2], sorted(os.listdir(to))))
+            asked.append((command[2], sorted(f for f in os.listdir(to) if f != '.cache')))
             for name in I.WEIGHTS[:len(asked)]:
-                (to / name).write_text('new ' + name, encoding='utf-8')
+                download(to, name, 'new ' + name)
             if len(asked) == 1:
                 raise I.Stopped('no network')
     monkeypatch.setattr(I, 'run', run)
@@ -625,8 +657,25 @@ def test_weights_from_hugging_face_are_gathered_beside_the_old_ones(eye, monkeyp
         I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
     assert (folder / 'weights_s3.pt').read_text(encoding='utf-8').startswith('old')
     I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    assert asked == [('OWNER/NAME', ['from.txt']), ('OWNER/NAME', ['from.txt', 'weights_s3.pt'])]      # it goes on where it was stopped
+    assert asked == [('OWNER/NAME', ['from.txt', 'weights_s3.pt'])] * 2      # it is shown the weights that are there: what has not changed is not fetched again
     assert (folder / 'weights_s3.pt').read_text(encoding='utf-8').startswith('new') and not (folder / 'tool.known.npz').exists()
+
+
+def test_the_cards_of_the_app_are_known_whatever_way_leads_to_them(tmp_path):
+    home = tmp_path / 'on the larger disk'
+    for name in ('eye', 'practice', 'mine'):
+        (home / name).mkdir(parents=True)
+        (home / name / 'tool.yaml').write_text('', encoding='utf-8')
+    ways = [home]
+    try:
+        (tmp_path / 'link').symlink_to(home, target_is_directory=True)
+        ways.append(tmp_path / 'link')
+    except OSError:                                                          # Windows does not let everybody make one
+        pass
+    for one in ways:
+        for other in ways:
+            assert I.of_ours(one, other / 'eye' / 'tool.yaml') == dict(FUNDUS_DR=str(one / 'eye')) and I.of_ours(one, str(other / 'practice' / 'tool.yaml')) == {}
+            assert I.of_ours(one, other / 'mine' / 'tool.yaml') is None and I.of_ours(one, '') is None
 
 
 def test_a_folder_with_weights_is_named_from_where_the_line_is_typed(laptop, tmp_path, monkeypatch):

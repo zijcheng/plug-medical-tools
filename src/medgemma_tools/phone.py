@@ -17,7 +17,7 @@ The address is one of
 Where the image goes. From the phone to this machine; online, through Cloudflare or your own host on the way, which can
 see it; with --llm server, on to the server you named. The page says so before an image is chosen. Here it is held in
 memory, never written to a file, and dropped when it has been read; a small copy for the result card and the
-conversation as text stay until the case is forgotten, an hour after it began.
+conversation as text stay until the case is forgotten: an hour after it was read, online an hour after its image came.
 
 Who can use it. Whoever has the address, of those who can reach it: the key in it is the only lock, and online it is a
 longer one. A result is at an address of its own, which only the phone that sent the image is told.
@@ -68,7 +68,8 @@ class Cases:
     agent       an Agent with its model and tools
     key         the first part of every address of the page
     through     online: who stands between the phone and this machine, as the page names them; the key is then a long one
-    keep        seconds a case is kept from its beginning; max_cases: how many at once (the oldest go first)
+    keep        seconds a case is kept once it has been read; online from the moment its image came, read or not, as the page
+                promises there. max_cases: how many at once (the oldest go first)
     examples    [(name, the bytes of an image)]: pictures the page offers to whoever has none at hand
     foot        lines of HTML for the end of the page an image is put on; a <button data-go="..."> in them presses one of `also`
     clock       the time of day: time.monotonic stands still while a Mac sleeps, and a case would outlive its hour by the night"""
@@ -78,6 +79,7 @@ class Cases:
         if other:
             raise ValueError('a case of this page is an image; these tools read another field of the case: %s' % ', '.join(other))
         self.agent, self.key, self.keep, self.max_cases, self.clock = agent, check_key(key, 16 if through else 8), keep, max_cases, clock
+        self.since = 'began' if through else 'read'                              # from when the time of a case counts: near by, a slow machine can take longer than `keep` to read one
         self.cases, self.waiting, self.lock, self.opening, self.way = {}, queue.Queue(), threading.Lock(), threading.Lock(), way_of(agent, through, keep)
         self.what, self.called = ', '.join(sorted({t.modality for t in agent.tools})), getattr(agent.llm, 'called', 'The model')
         self.foot, self.starting = list(foot), None                              # starting: said on the page of a case for as long as the model is not there yet
@@ -89,7 +91,7 @@ class Cases:
     def forget(self):
         """cases older than `keep` go, and the oldest of more than `max_cases`"""
         now = self.clock()
-        for case_id in [k for k, c in self.cases.items() if now - c['began'] > self.keep]:
+        for case_id in [k for k, c in self.cases.items() if c[self.since] is not None and now - c[self.since] > self.keep]:
             del self.cases[case_id]
         for case_id in list(self.cases)[:max(0, len(self.cases) - self.max_cases)]:
             del self.cases[case_id]
@@ -107,7 +109,7 @@ class Cases:
                 eight_bits(image)
             thumb = small_copy(image)
         with self.lock:                                                          # and it waits as it came
-            case = dict(id=secrets.token_hex(10), began=self.clock(), started=None, image=data, thumb=thumb, result=None, said=None, error=None)
+            case = dict(id=secrets.token_hex(10), began=self.clock(), started=None, read=None, image=data, thumb=thumb, result=None, said=None, error=None)
             self.cases[case['id']] = case
             self.forget()
         self.waiting.put(case['id'])
@@ -139,8 +141,13 @@ class Cases:
                 result, said, error = None, None, '%s: %s' % (type(failed).__name__, failed)
             with self.lock:
                 case['result'], case['error'], case['image'] = result, error, None       # the picture has done its work
-                case['said'] = said
+                case['said'], case['read'] = said, self.clock()
         return True
+
+    def unread(self):
+        """how many images wait or are being read"""
+        with self.lock:
+            return sum(1 for c in self.cases.values() if c['image'] is not None)
 
     def read_all(self, stop):
         """reads the cases as they come, until stop (a threading.Event) is set"""

@@ -2,6 +2,7 @@
 import http.server
 import inspect
 import json
+import socket
 import threading
 import urllib.request
 
@@ -184,6 +185,16 @@ def test_a_server_that_refuses_and_one_that_is_not_there():
         make_llm(how)                                                            # nothing listens there any more: said at the start, not on the page of the first case
     with pytest.raises(RuntimeError, match='no language model answers at http://127.0.0.1.*Start its server again'):
         llm([{'role': 'user', 'content': 'x'}], [])                              # it ended while cases were read
+
+
+def test_a_slow_laptop_is_waited_for():
+    assert L.OpenAIServer('http://127.0.0.1:8080/v1', 'm').patience == 3600 and L.OpenAIServer('https://gpu.example.org/v1', 'm').patience == 600
+    with socket.create_server(('127.0.0.1', 0)) as busy:                     # it takes the question and does not answer
+        threading.Timer(3, busy.close).start()                               # for a version that would wait on
+        llm = L.OpenAIServer('http://127.0.0.1:%d/v1' % busy.getsockname()[1], 'm')
+        llm.patience = 0.2
+        with pytest.raises(RuntimeError, match='the language model at http://127.0.0.1.* has not answered within 0 minutes'):
+            llm([{'role': 'user', 'content': 'x'}], [])
 
 
 def test_the_image_for_a_model_on_this_machine_is_handed_to_no_proxy(monkeypatch):

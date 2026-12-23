@@ -170,9 +170,28 @@ def test_what_is_no_image_is_refused_and_nothing_waits():
     assert cases.cases == {} and cases.read_next(wait=0) is False
 
 
-def test_cases_are_forgotten_also_while_they_wait():
+def test_a_report_is_kept_for_its_hour_however_long_the_reading_took():
     now = [0.0]
-    cases = cases_of(keep=600, max_cases=2, clock=lambda: now[0])
+
+    class Slow(MockLLM):
+        def __call__(self, messages, tools):
+            now[0] += 500.0                                                  # two turns: together longer than a case is kept
+            return MockLLM.__call__(self, messages, tools)
+    cases = cases_of(llm=Slow(), keep=600, clock=lambda: now[0])
+    first, second = cases.put_image(png(BRIGHT)), cases.put_image(png(BRIGHT))
+    assert cases.unread() == 2 and cases.read_next(wait=0) and now[0] == 1000.0 and cases.unread() == 1
+    assert 'Reported: lesion' in cases.page(first)[0] and 'The model is at work on this image.' in cases.page(second)[0]      # the second has waited all the while
+    now[0] = 1600.0
+    assert cases.page(first)[1]                                              # counted from the report
+    now[0] = 1600.1
+    page, found = cases.page(first)
+    assert not found and 'No such case' in page and 'A case is kept for 10 minutes.' in page
+    assert cases.read_next(wait=0) and 'Reported: lesion' in cases.page(second)[0] and cases.unread() == 0
+
+
+def test_online_cases_are_forgotten_also_while_they_wait():
+    now = [0.0]
+    cases = cases_of(through='Cloudflare', keep=600, max_cases=2, clock=lambda: now[0])
     old = cases.put_image(png(BRIGHT))
     now[0] = 601.0
     page, found = cases.page(old)
@@ -245,9 +264,10 @@ def test_served_to_a_phone(monkeypatch, capsys):
         httpd.server_close()
 
 
-def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again():
+@pytest.mark.parametrize('through', [None, 'Cloudflare'])
+def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again(through):
     now = [0.0]
-    httpd, cases, _ = P.server(Agent(MockLLM(), [brightness_tool()]), host='127.0.0.1', port=0, key=KEY, keep=600, clock=lambda: now[0])
+    httpd, cases, _ = P.server(Agent(MockLLM(), [brightness_tool()]), host='127.0.0.1', port=0, key=KEY, through=through, keep=600, clock=lambda: now[0])
     beats, tidy = [], httpd.service_actions
     httpd.service_actions = lambda: tidy() or beats.append(now[0])              # counts how often the server's own beat has come by
     thread = threading.Thread(target=httpd.serve_forever, kwargs=dict(poll_interval=0.01), daemon=True)
@@ -265,7 +285,7 @@ def test_an_image_is_forgotten_on_time_though_nobody_opens_the_page_again():
         now[0] = 600.0
         assert beat() and list(cases.cases) == [read, waiting]               # an hour, here ten minutes, is what the page promises: not less
         now[0] = 600.1
-        assert beat() and cases.cases == {}                                  # no request came
+        assert beat() and list(cases.cases) == ([] if through else [waiting])        # no request came. Near by, what has not been read yet waits on
     finally:
         httpd.shutdown()
         httpd.server_close()

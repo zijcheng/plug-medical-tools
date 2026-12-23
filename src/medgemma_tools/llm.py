@@ -188,6 +188,7 @@ class OpenAIServer:
         self.address, self.model, self.max_new_tokens, self.thinking = url.rstrip('/'), model, max_new_tokens, thinking
         self.url = self.address + '/chat/completions'
         self.called = 'MedGemma' if 'medgemma' in model.lower() else 'The model'
+        self.patience = 3600 if urlsplit(self.address).hostname in THIS_MACHINE else 600         # seconds for one answer: a laptop without a graphics card can need half an hour
 
     def describe(self):
         return dict(server=self.model, max_new_tokens=self.max_new_tokens, **({} if self.thinking is None else dict(thinking=self.thinking)))
@@ -230,12 +231,15 @@ class OpenAIServer:
         body.update(more)
         request = urllib.request.Request(self.url, json.dumps(body).encode(), {'Content-Type': 'application/json'})
         try:
-            with ask(request, timeout=600) as answer:
+            with ask(request, timeout=self.patience) as answer:
                 message = json.load(answer)['choices'][0]['message']
         except urllib.error.HTTPError as error:                  # the reason stands in the body: a prompt too long, a model still loading
             raise RuntimeError('the server of the language model answered %d: %s' % (error.code, error.read(500).decode('utf-8', 'replace'))) from None
-        except OSError as error:                                 # it has ended since the start, or is stuck
-            raise RuntimeError('no language model answers at %s (%s). Start its server again' % (self.address, getattr(error, 'reason', error))) from None
+        except OSError as error:
+            why = getattr(error, 'reason', error)
+            if isinstance(why, TimeoutError):                    # it is at work still, or stuck
+                raise RuntimeError('the language model at %s has not answered within %.0f minutes' % (self.address, self.patience / 60)) from None
+            raise RuntimeError('no language model answers at %s (%s). Start its server again' % (self.address, why)) from None      # it has ended since the start
         calls = []
         for c in message.get('tool_calls') or []:
             try:

@@ -24,7 +24,7 @@ then only calls the tool and decides. From Python: `from medgemma_tools.phone im
   (112 pixels) and what the model wrote stay until the case is forgotten. Within the network it travels without https:
   use a network you trust.
 - **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
-  result are forgotten an hour after the image came.
+  result are forgotten an hour after the image was read; online, an hour after it came.
 - **One image is read at a time**, in the order they came. The page shows what the model has written so far, and the
   result when it is there.
 - **The first start** may bring a question from macOS or Windows whether Python may accept connections. Allow it, or

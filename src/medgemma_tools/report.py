@@ -100,7 +100,7 @@ def notes(text, signs):
     for line in lines:
         name, place, sure = ([part.strip(' .*`') for part in line.split('|')] + ['', ''])[:3]
         short = plain(name)
-        if not short or short == 'none' or short.startswith('none '):
+        if not short or short not in known and re.match(r'(none|no|not|nothing)\b|(normal|healthy|n a)$', short):
             continue
         like = [k for k in known if short in (k, k.split(' or ')[0]) or set(short.split()) < set(k.split())]             # 'exudates' for 'hard exudates'
         sign = known[short] if short in known else known[like[0]] if len(like) == 1 else name.lower()

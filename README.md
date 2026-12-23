@@ -49,8 +49,9 @@ irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.p
   checked against their checksums; the Python packages come in the versions of [`laptop.txt`](laptop.txt).
 - **MedGemma 2 is Google's**, under [terms of its own](https://developers.google.com/health-ai-developer-foundations/terms).
   Installing it means that you accept them.
-- **So far it has been run on one Mac** with an Apple chip and 16 GB. The ways for Windows and Linux are written but not tried
-  yet. If one fails, please [say so](https://github.com/zijcheng/plug-medical-tools/issues), with the last lines it wrote.
+- **Where it has been run:** on one Mac with an Apple chip and 16 GB, and on GitHub's machines with Windows Server 2025 and
+  Ubuntu 26.04, each from this line to a report of MedGemma 2 and an update. Not yet on somebody's own PC. If it fails, please
+  [say so](https://github.com/zijcheng/plug-medical-tools/issues), with the last lines it wrote.
 
 ### The classifier in it
 
@@ -81,8 +82,8 @@ curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/in
 
 In PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1))) --eye OWNER/NAME`
 
-The sign-in stays on the laptop, where every program of Hugging Face looks for it (`.cache/huggingface/token` in your own folder).
-Delete that file to end it.
+The sign-in stays on the laptop, where every program of Hugging Face looks for it: `token` and `stored_tokens` in the folder
+`.cache/huggingface` in your home folder. Delete both files to end it.
 
 ### Remove the app
 
@@ -115,7 +116,8 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\medgemma-tools"
 
 A fixed rule has the last word. A result goes out only when the whole interval lies on one side of limits that were set on
 validation cases, and when MedGemma agrees. Otherwise a doctor reads the image. MedGemma can send an image to a doctor, never keep
-it from one. On a Mac with an M3 chip a practice picture takes about two minutes. An image with more to describe takes longer.
+it from one. On a Mac with an M3 chip a practice picture takes about two minutes, on a PC with four processors and no graphics
+card six to seven. An older laptop, or an image with more to describe, takes longer.
 
 ## Other ways to use it
 

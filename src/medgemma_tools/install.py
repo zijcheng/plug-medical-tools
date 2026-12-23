@@ -189,9 +189,17 @@ def end_process(home, wait=15):
     return False
 
 
-def of_ours(home):
-    """the cards the app comes with, each with the variables it names"""
-    return {home / 'eye' / 'tool.yaml': dict(FUNDUS_DR=str(home / 'eye')), home / 'practice' / 'tool.yaml': {}}
+def of_ours(home, card):
+    """What a card names, if it is one of the two the app comes with; None for any other. The folder may be reached through a link"""
+    for name, variables in (('eye', dict(FUNDUS_DR=str(home / 'eye'))), ('practice', {})):
+        if Path(card).resolve() == (home / name / 'tool.yaml').resolve():
+            return variables
+    return None
+
+
+def has_weights(home):
+    """whether the eye classifier is there. Its card alone is none: `get_eye` puts that down first"""
+    return all((home / 'eye' / name).is_file() for name in WEIGHTS[:2])
 
 
 def end_left_behind(home):
@@ -240,7 +248,7 @@ def trust():
 def because(problem):
     """why nothing came, and what helps"""
     if 'CERTIFICATE_VERIFY_FAILED' in str(problem) and os.name == 'nt':
-        return 'Windows does not know the certificate of that address yet. Open https://huggingface.co and https://github.com once in the browser, then start the same line again.'
+        return 'Windows does not know the certificate of that address yet. Open https://huggingface.co and https://github.com once in the browser.'
     if 'CERTIFICATE_VERIFY_FAILED' in str(problem):
         return ('This network opens https connections with a certificate of its own, as that of a hospital may. Try another network, or ask its IT department for '
                 'the file of that certificate, and name it in the same line:  curl ... | SSL_CERT_FILE=/the/file.pem sh ')
@@ -537,14 +545,14 @@ def get_eye(home, python, where, hf):
         new.mkdir(exist_ok=True)
         note.write_text(where, encoding='utf-8')
         if hf is not None:
+            with suppress(OSError):                              # it is shown the weights that are there, and fetches the 1 GB only if its own are others: then a new file takes this name
+                os.link(folder / WEIGHTS[0], new / WEIGHTS[0])
             run(hf + ['download', where, '--local-dir', new] + [word for name in WEIGHTS for word in ('--include', name)], 'The weights could not be fetched', env=clean(home))
+            if not (new / '.cache' / 'huggingface' / 'download' / (WEIGHTS[0] + '.metadata')).is_file():
+                (new / WEIGHTS[0]).unlink(missing_ok=True)       # it has no such file there: these are the old weights still, and the limits beside them are of others
         for name in WEIGHTS if hf is None else ():
-            source = Path(where) / name
-            if source.is_file():
-                try:
-                    os.link(source.resolve(), new / name)        # a second name for the same file
-                except OSError:
-                    shutil.copy(source, new / name)
+            if (Path(where) / name).is_file():
+                shutil.copyfile(Path(where) / name, new / name)  # no second name for the same file: they may be trained on where they are
     lacking = [name for name in WEIGHTS[:2] if not ((new if where else folder) / name).is_file()]
     if lacking:
         raise Stopped('%s holds no %s.' % (where or folder, ' and no '.join(lacking)))
@@ -801,7 +809,7 @@ def install(home, eye=None, anyway=False):
         if not folder.is_dir() and not re.fullmatch(r'[\w.-]+/[\w.-]+', eye):
             raise Stopped('--eye %s is neither a folder nor a repository on Hugging Face (OWNER/NAME).' % eye)
         eye = str(folder) if folder.is_dir() else eye
-    has_eye = bool(eye) or all((home / 'eye' / name).is_file() for name in WEIGHTS[:2])
+    has_eye = bool(eye) or has_weights(home)
     check_laptop(home, has_eye, anyway or bool(before))          # where it is installed it has been running
     uv = home / ('uv.exe' if os.name == 'nt' else 'uv')
     if not uv.is_file():
@@ -825,7 +833,7 @@ def put_together(home, uv, before, now, eye, has_eye, hf):
         python = get_package(home, uv, has_eye)
         card = get_eye(home, python, eye, hf) if has_eye else make_practice(home, python, again=not now or now != before.get('version'))
         own = Path(before.get('tool') or card)
-        if eye or own in of_ours(home):
+        if eye or of_ours(home, own) is not None:
             return python, card
         if own.is_file():                                        # a classifier of their own, named with `app --tool`: it is kept
             return python, own
@@ -837,8 +845,9 @@ def put_together(home, uv, before, now, eye, has_eye, hf):
     progress = Progress(sum(size for _, size, _ in MODEL.values()))
     engine, (python, tool), model = together([('llama.cpp, which runs MedGemma 2', lambda: get_engine(home)), ('the program, with ' + kind, classifier),
                                               ('MedGemma 2', lambda: get_model(home, progress))], progress)
+    named = of_ours(home, tool)
     write(home / 'settings.json', dict(engine=str(engine), **{k: str(v) for k, v in model.items()}, tool=str(tool), key=before.get('key') or secrets.token_urlsafe(18),
-                                       environment=of_ours(home).get(tool, before.get('environment') or {}), version=now))
+                                       environment=(before.get('environment') or {}) if named is None else named, version=now))
     try:
         app, where = make_icon(home, python)
         say('  ready: the icon')

@@ -28,14 +28,17 @@
         if (Test-Path $new) { Remove-Item -Recurse -Force $new }
         New-Item -ItemType Directory -Force (Join-Path $new 'files') | Out-Null
         Invoke-WebRequest -UseBasicParsing 'https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip' -OutFile $uv
-        if ((Get-FileHash $uv -Algorithm SHA256).Hash -ne '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f') {
+        # Get-FileHash and Expand-Archive are not found where PowerShell 7 started this older PowerShell, and the second one is slow
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $came = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($uv))) -replace '-'
+        if ($came -ne '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f') {
             throw 'uv did not arrive as it was published: its checksum is another one. Try again.'
         }
-        Expand-Archive -Force $uv $new
+        [IO.Compression.ZipFile]::ExtractToDirectory($uv, $new)
         $uv = Join-Path $there 'uv.exe'
         try { Copy-Item -Force (Join-Path $new 'uv.exe') $uv } catch { if (-not (Test-Path $uv)) { throw } }     # in use by another window: then it is there
         Invoke-WebRequest -UseBasicParsing $files -OutFile (Join-Path $new 'files.zip')
-        Expand-Archive -Force (Join-Path $new 'files.zip') (Join-Path $new 'files')
+        [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $new 'files.zip'), (Join-Path $new 'files'))
         # Windows fetches the certificate of an address when one of its own programs asks there, and Python reads only those that it has
         try { Invoke-WebRequest -UseBasicParsing -Method Head 'https://huggingface.co/ggml-org/medgemma-2-E4B-it-GGUF/resolve/main/medgemma-2-E4B-it-Q4_K_M.gguf' | Out-Null } catch { }
         $script = Get-ChildItem -Recurse -Path (Join-Path $new 'files') -Filter install.py | Select-Object -First 1

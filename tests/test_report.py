@@ -106,6 +106,10 @@ def test_the_notes_are_read_whatever_their_spelling():
     assert seen == [dict(sign='hard exudates', place='lower right', clear=True), dict(sign='cotton-wool spots', place='centre, upper left', clear=True),
                     dict(sign='vein occlusion', place='left', clear=True), dict(sign='scar or atrophy', place='centre', clear=False)]
     assert R.notes('All well.\nLESION: none', SIGNS) == ('All well.', []) and R.notes('All well.', SIGNS) == ('All well.', None)
+    for nothing in ('None seen', 'No lesions', 'no haemorrhages | whole image | clear', 'Nothing', 'normal', 'Healthy', 'N/A', 'not seen'):
+        assert R.notes('LESION: ' + nothing, SIGNS)[1] == [], nothing
+    assert [s['sign'] for s in R.notes('LESION: nodule | centre | clear\nLESION: normal-tension cupping | disc | possible', SIGNS)[1]] == ['nodule', 'normal-tension cupping']
+    assert R.notes('LESION: no red reflex | centre | clear', ['no red reflex'])[1] == [dict(sign='no red reflex', place='centre', clear=True)]      # a sign of the tool all the same
     assert 'left no list' in R.again(None) and 'saw no lesion' in R.again([])
 
 
