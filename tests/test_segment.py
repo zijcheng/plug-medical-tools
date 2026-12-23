@@ -127,6 +127,63 @@ def test_a_limit_keeps_every_source_of_the_validation_images_within_the_share_to
         held(['a', 'b'])
 
 
+def limit_of(sources, wrong, false_mark=0.05):
+    """the limit of one kind for sources [(name, images), ...] and the wrong marks {name: low ends} of some of their images"""
+    names = [name for name, images in sources for _ in range(images)]
+    worst = np.full((len(names), 1), -np.inf)
+    for name, low_ends in wrong.items():
+        worst[names.index(name):names.index(name) + len(low_ends), 0] = low_ends
+    return S.mark_limits(worst, false_mark, sources=names), S.mark_limits(worst, false_mark)
+
+
+def test_every_source_is_held_whichever_it_is_by_name_and_by_size():
+    # In each case the bound over all images allows every wrong mark (without sources the limit is the lowest of the grid, 0.001):
+    # 1 of 182 is bounded by 2.6 %, 2 of 2,020 by 0.31 %, 3 of 1,050 by 0.74 %. So what raises the limit is one source.
+    # As in the release: 149, 11 and 22 images. The middle source by name, and the smallest, has one wrong mark at 0.70 and may
+    # have none (5 % of 11 is 0.55): the limit is the first above it
+    assert limit_of([('ddr', 149), ('idrid', 11), ('maples', 22)], {'idrid': [0.70]}) == ([0.701], [0.001])
+    # the first source by name: of its 20 images one may be wrong (5 % of 20), and two are, at 0.60 and 0.70
+    assert limit_of([('a', 20), ('b', 1000), ('c', 1000)], {'a': [0.60, 0.70]}) == ([0.601], [0.001])
+    # the middle one by name and by size: of its 40 images two may be wrong, and three are, at 0.50, 0.60 and 0.70. The smallest
+    # source, the last by name, has no wrong mark
+    assert limit_of([('a', 1000), ('b', 40), ('c', 10)], {'b': [0.50, 0.60, 0.70]}) == ([0.501], [0.001])
+    # the last by name, and the largest: of its 1,000 images 50 may be wrong; of the 40 of the first source two are, which it may have
+    assert limit_of([('a', 40), ('b', 1000)], {'a': [0.60, 0.70]}) == ([0.001], [0.001])
+
+
+def test_a_source_just_short_of_one_more_image_may_not_have_it():
+    # 5 % of 19 images is 0.95 of an image: none may have a wrong certain mark, and one has (at 0.70). Over all 2,019 images one is
+    # allowed (bound 0.23 %). The same for 18 images (0.9).
+    assert limit_of([('few', 19), ('many', 2000)], {'few': [0.70]}) == ([0.701], [0.001])
+    assert limit_of([('few', 18), ('many', 2000)], {'few': [0.70]}) == ([0.701], [0.001])
+    # 5 % of 39 is 1.95: one may, two (at 0.60 and 0.70) may not
+    assert limit_of([('few', 39), ('many', 2000)], {'few': [0.60, 0.70]}) == ([0.601], [0.001])
+    assert limit_of([('few', 40), ('many', 2000)], {'few': [0.60, 0.70]}) == ([0.001], [0.001])      # of 40, two may
+    # 1 % of 99 is 0.99: none. (What is added against the rounding of a computer is far less than a hundredth of an image.)
+    assert limit_of([('few', 99), ('many', 2000)], {'few': [0.70]}, false_mark=0.01) == ([0.701], [0.001])
+    assert limit_of([('few', 100), ('many', 2000)], {'few': [0.70]}, false_mark=0.01) == ([0.001], [0.001])
+
+
+def test_every_image_needs_the_name_of_its_source():
+    # 100 images, the first with a wrong mark at 0.70. Sources are one name for every image. An image without a name would be held
+    # with the other unnamed ones as a source of their own, which may then have as many wrong marks as a real source of that size
+    worst = np.full((100, 1), -np.inf)
+    worst[0, 0] = 0.70
+    for nobody in (None, float('nan'), '', '  '):
+        with pytest.raises(ValueError, match='1 of the 100 images have no source: name the source of every image'):
+            S.mark_limits(worst, sources=[nobody] + ['a'] * 99)
+    with pytest.raises(ValueError, match='sources: one name for every image, as a list; got str'):      # its letters would be the names
+        S.mark_limits(worst, sources='a' * 100)
+    with pytest.raises(ValueError, match='sources: one name for every image, as a list; got dict'):     # its keys would be
+        S.mark_limits(worst, sources={n: 'a' for n in range(100)})
+    with pytest.raises(ValueError, match='sources: one name for every image, as a list; got int'):
+        S.mark_limits(worst, sources=100)
+    # names are held as text, with the blanks around them taken off: ' b' and 'b' are one source of 20 images, which may have the one
+    # wrong mark (5 % of 20; over all, 1 of 100 is bounded by 4.7 %). As a source of its own, the one image named ' b' might have none
+    assert S.mark_limits(worst, sources=[' b'] + ['b'] * 19 + ['a'] * 80) == [0.001]
+    assert S.mark_limits(worst, sources=('b',) * 10 + ('a',) * 90) == [0.701]     # a tuple is a list of names too; of 10 images none may
+
+
 # ------------------------------------------------------------------ the tool
 def marker(limits=None, passes=1, **more):
     """A tool that marks, in every image, a block of haemorrhage at rows 2-3, columns 4-5 of a map of 10 x 10 (0.9) and one pixel of
@@ -215,14 +272,28 @@ def test_limits_set_with_the_sources_of_the_images_keep_them_and_the_model_is_to
     limits = tool.calibrate(worst, false_mark=0.06, passes=1, sources=['a', 'a', 'b'] + ['a'] * 88 + ['b'] * 9)
     assert limits['kinds'] == {'haemorrhages': 0.001, 'hard exudates': 0.701} and limits['sources'] == {'a': 90, 'b': 10} and limits['images'] == 100
     assert [m['certain'] for m in tool.read(case)['marks']] == [True, False]
-    assert tool.read(case)['answer']['certain_means'] == ('on validation images, at most 6 % had a certain mark where no lesion of the kind was drawn, and at most 6 % '
-                                                          'of those of each of their 2 sources; of images from another source nothing is known')
+    told = tool.read(case)['answer']['certain_means']
+    assert told == ('on validation images, at most 6 % had a certain mark where no lesion of the kind was drawn, and at most 6 % '
+                    'of those of each of their sources by itself; of images from another source nothing is known')
+    # How many sources there were is not told as a number: a whole number in the tool's answer is one that a report may quote as a
+    # count of marks ('in 2 places'). The sentence holds two shares, both 6 %, and nothing else
+    assert R.quoted({'certain_means': told}) == ([0.06, 0.06], [], [])
     tool.save_limits(tmp_path / 'limits.json')
     again = marker(version='stage 3')
     assert again.load_limits(tmp_path / 'limits.json') == limits                 # the sources stay with the limits
     assert again.read(case)['answer'] == tool.read(case)['answer']
     again.use_limits(dict(limits, validated=False))                              # limits that nobody validated promise nothing of any source
     assert again.read(case)['answer']['certain_means'] == 'limits set by hand, not validated'
+    # the sources of a limits file are the images of every source, and add up to the images: anything else is no such file
+    for wrong in (3, [], {}, {'a': 90, 'b': 11}, {'a': 100, 'b': 0}, {'a': 90, 'b': 10.0}, {'a': 99, 'b': True}):       # each adds up to 100 but the fourth
+        with pytest.raises(ValueError, match='the sources of these limits .* are not the number of validation images of every source'):
+            marker(version='stage 3').use_limits(dict(limits, sources=wrong))
+    # One source is no rule of its own: the bound over all its images holds it already (1 of 100 at 6 %: the limit is 0.501, as
+    # without sources), and the model is not told of sources
+    one = marker(version='stage 3')
+    assert one.calibrate(worst, false_mark=0.06, passes=1, sources=['clinic'] * 100)['sources'] == {'clinic': 100}
+    assert one.limits['kinds'] == over_all['kinds']
+    assert one.read(case)['answer']['certain_means'] == 'on validation images, at most 6 % had a certain mark where no lesion of the kind was drawn'
 
 
 def test_the_picture_has_a_line_round_every_mark_and_leaves_the_mark_to_be_seen():

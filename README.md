@@ -323,9 +323,16 @@ for a Bayesian network. `SegmentationPredictor(network, prepare, samples=10)` ma
   images can carry a false certain mark of one kind or another. It promises nothing about the lesions that get no mark. A
   network that marks overlooks lesions. The limits belong to the level of the intervals they were set on (95 %), and to the cut
   and the smallest mark of that day: what a card does not name of these two, it takes from its limits file.
+- **Validation images from several sources.** The bound over all validation images lets a few of them carry a false certain
+  mark, and those few may all be of one small clinic, camera or data set. Give `calibrate` the source of every image
+  (`sources=[...]`, one name per image): a limit then also keeps every source by itself within the share, as counted on its
+  own images (of 11 images: none), the limits file names the sources, and the tool tells the model that nothing is known of
+  images from another source. That is a guard and no promise: a few images cannot show a share of 5 %.
 - **Limits and the seed.** Limits set with a seed belong to the networks that seed draws on that kind of device, and are refused
   elsewhere, as a classifier's are. Limits set without a seed, with new weights for every validation image, hold on average over
-  the draws and are taken with any seed, on every kind of device.
+  the draws and are taken with any seed, on every kind of device. A seed gives an image the same marks every time, and lets all
+  images share the luck of its networks: the retina marker of [`examples/fundus`](examples/fundus#where-the-lesions-are) made
+  17 % fewer marks of one kind with the ten networks one kind of machine drew for a seed than with those of another.
 
 The result holds the marks (`result['marks']`), and `show` and the pages draw the picture. [`examples/fundus`](examples/fundus#where-the-lesions-are)
 has a real one, with a card.

@@ -75,24 +75,29 @@ of the weights. Without that file both run as before, with the classifier alone.
   pixels and gives one map per kind of lesion. A mark is a patch of pixels that touch, where the mean probability reaches the
   cut; a patch of fewer pixels than the smallest mark is left out. Both numbers were chosen on the validation photographs and
   come with the limits file. A card may name its own (`cut`, `smallest`); it then takes only limits that were set with them.
-- **Trained on one source after the other**, as a hospital's network would be: 757 photographs from China
-  ([DDR](https://github.com/nkicsl/DDR-dataset)), then 81 from India ([IDRiD](https://idrid.grand-challenge.org/)), then 162
-  from France ([MAPLES-DR](https://github.com/LIV4D/MAPLES-DR)). The test photographs are those their makers set apart; where
-  the makers gave no validation photographs, a fifth of the training ones were set apart for that. The Bayesian network learns
-  by variational continual learning with replay: what it knows after a
-  source, a Gaussian over every weight, is the prior for the next, and a quarter of each source's photographs are kept and
+- **Trained on one source after the other**, as a hospital's network would be: on 383 photographs from China
+  ([DDR](https://github.com/nkicsl/DDR-dataset)), then 43 from India ([IDRiD](https://idrid.grand-challenge.org/)), then 87
+  from France ([MAPLES-DR](https://github.com/LIV4D/MAPLES-DR)). The three sources hold 757, 81 and 162 photographs with drawn
+  lesions; the others were set apart. The test photographs are those their makers set apart (of MAPLES-DR's 60, the 53 that
+  were at hand); where the makers gave no validation photographs, a fifth of the training ones were set apart for that.
+  MAPLES-DR's photographs are copies of 512 pixels brought up to 1,024, so its smallest lesions are tested least fairly. The
+  Bayesian network learns by variational continual learning with replay: what it knows after a source, a Gaussian over every
+  weight, is the prior for the next, and a quarter of each source's training photographs (95, 10 and 21) are kept and
   trained on again (optimiser: [IVON](https://github.com/team-approx-bayes/ivon)). The prior is that Gaussian raised to the
   power 0.3, which holds the network less tightly to what it knew than the power 1 of the plain rule. Six such runs were
   trained (the powers 1 and 0.3, three seeds each), and the tool is the one that scored highest on the validation photographs
   (AUPR by pixel, the mean over the four kinds and the three sources: 0.601; the others 0.591 to 0.599). The deterministic
   one learns by replay alone, with AdamW: of its three seeds the one that scored highest on the validation photographs
-  (0.591; the others 0.589 and 0.573).
+  (0.591; the others 0.589 and 0.573). Both leads over the next run are 0.002, less than what the other kind of 16-bit float on
+  the scoring machine moves such a score (0.004): the choice says which run was taken, not that it is the better one.
 - **Certain or possible.** A mark is certain (a full line) when the low end of its 95 % interval over the 10 passes reaches the
   limit of its kind, and possible (a broken line) otherwise. For the deterministic network the probability of the mark takes
   the place of the low end. The limits were set on the 182 validation photographs of the three sources (149 of DDR, 11 of IDRiD,
   22 of MAPLES-DR), so that for each kind at most 5 % of such photographs carry a certain mark of the kind on no drawn lesion
   of it, and so that no source by itself has more than 5 % of its own photographs with one: of IDRiD's 11 none, of
-  MAPLES-DR's 22 one.
+  MAPLES-DR's 22 one. The rule for every source was added after the limits of the first release, which the bound over all
+  182 alone had set, failed on IDRiD's test photographs: 13 of the 27 carried a certain mark on no drawn haemorrhage. No number
+  of the rule comes from a test photograph, but the test photographs told that a rule was needed.
 - **The limits and the seed.** The card's `seed` makes the 10 passes draw the same weights for every photograph, so one that is
   read twice gets the same marks. The limits were set without a seed, with new weights for every validation photograph: they
   are taken with any seed and on every kind of machine.
@@ -122,11 +127,18 @@ exudates / cotton-wool spots).
 | cotton-wool spots | 296 | 54 % | 631 | 23 % | 1.6 | 21 | 76 % |
 
 The Bayesian network's counts are those of the ten networks that seed 0 draws on the graphics card they were counted on (an
-RTX 2080 Ti). Another kind of machine draws ten others for the same seed, and its counts differ a little.
+RTX 2080 Ti). Another kind of machine draws ten others for the same seed, and its counts differ. The one such count there is,
+the same weights and seed on CPUs: 3,264 marks for haemorrhages against 3,923 (36 % of the drawn haemorrhages found against
+40 %), 5,558 for microaneurysms against 5,239, 488 for cotton-wool spots against 534, 10,275 for hard exudates against 10,403.
+With new weights for every photograph, as the validation photographs were read, the two kinds of machine agree within 1 %
+(1,509 haemorrhage marks against 1,507). So the difference is that of one fixed set of ten networks against another: a seed
+makes a photograph's marks the same every time, and makes all photographs share the luck of its ten networks.
 
 - **It overlooks lesions, and many marks are false.** The Bayesian network finds 58 % of the 23,741 drawn lesions and the
   deterministic one 57 %. Of their marks 61 % and 61 % lie on a drawn lesion of their kind, which leaves 26 and 24 false marks a
-  photograph. Microaneurysms and cotton-wool spots are the weakest kinds. The validation photographs chose a smallest mark of
+  photograph. Haemorrhages are overlooked most (40 % and 44 % of them are found). The marks for cotton-wool spots and
+  microaneurysms are false most often (28 % and 42 % of them lie on a lesion; deterministic 23 % and 43 %). The validation
+  photographs chose a smallest mark of
   8 pixels for the Bayesian network and of 16, the largest that was tried, for the deterministic one: what a network sees
   smaller than that gets no mark, and the smallest microaneurysms are among it.
 - **"Certain" is counted by photograph, and holds for photographs like those it was set on.** Of the Bayesian network's
@@ -134,20 +146,28 @@ RTX 2080 Ti). Another kind of machine draws ten others for the same seed, and it
   lesion of that kind is carried by 1.0 % / 1.3 % / 2.6 % / 1.6 % of the test photographs (microaneurysms / haemorrhages / hard exudates /
   cotton-wool spots; deterministic 1.6 % / 3.6 % / 1.6 % / 1.6 %), and by 6.2 % of them for one kind or another (8.5 %). By
   source that is 4.4 % of DDR's test photographs, 3.8 % of MAPLES-DR's and 25.9 % of IDRiD's (deterministic 6.7 %, 7.5 %,
-  25.9 %). On IDRiD most of it is haemorrhages: 4 certain marks on no drawn haemorrhage, in 4 of its 27 test
-  photographs (deterministic: 7, in 6).
-  - IDRiD's test photographs are full of lesions, so each carries many certain marks: 6.4 a photograph, against 2.2 in DDR's
-    (deterministic 5.7 and 1.8). The share of the certain marks that lie on a drawn lesion is not lower there (96 % on IDRiD,
-    95 % on DDR; deterministic 95 % and 94 %), but a photograph with many certain marks more often has one that is false.
+  25.9 %). These shares are counted on the test photographs that showed the need of the rule for every source (above); the
+  limits themselves come from validation photographs alone.
+  - Kind by kind, which is what a limit holds, the test photographs of a source are above 5 % in four places. Bayesian
+    network: IDRiD's haemorrhages (4 of 27 photographs) and IDRiD's cotton-wool spots (2 of 27). Deterministic network: IDRiD's
+    haemorrhages (6 of 27) and MAPLES-DR's microaneurysms (4 of 53).
+  - On IDRiD a certain haemorrhage mark is wrong more often, not only met more often. Of the Bayesian network's 20 certain
+    haemorrhage marks there, 4 lie on no drawn haemorrhage; of its 65 on DDR, none. Deterministic: 7 of 77 against 5 of 224.
+    Over all kinds together the share of certain marks on a drawn lesion is as high on IDRiD as on DDR (96 % and 95 %;
+    deterministic 95 % and 94 %), because most of IDRiD's certain marks are hard exudates and those are nearly all right (142
+    of 143). IDRiD's photographs also carry more certain marks each (6.4 against 2.2 in DDR's; deterministic 5.7 and 1.8),
+    which by itself raises the share of photographs with a false one.
   - Limits cannot hold what the validation photographs do not show. IDRiD gave 11 of the 182, and at the limits that the
     bound over all 182 alone would set, 2 of them had such a haemorrhage mark for the Bayesian network and 0 for the
     deterministic one.
   - What the rule for every source changed: for the Bayesian network the limits for microaneurysms (0.522 to 0.533) and
     haemorrhages (0.582 to 0.711), for the deterministic one those for microaneurysms (0.575 to 0.615) and cotton-wool spots
     (0.680 to 0.696).
-  - The Bayesian network's limits also depend on the weights that were drawn for the validation photographs. A second run of
-    the same calibration, with other draws, set 0.556 / 0.729 / 0.659 / 0.671, and with those 3.0 % of the test photographs
-    carried such a mark, and none of IDRiD's 27: on so few photographs the share of one source is that uncertain.
+  - How much hangs on the draws. The same weights were exported a second time, on CPUs: with other weights drawn for the
+    validation photographs, and with ten other networks for the test photographs. That export set the limits 0.556 / 0.729 /
+    0.659 / 0.671 and counted such a mark in 3.0 % of the test photographs, and in none of IDRiD's 27. Both things differ at
+    once (its ten networks also make 17 % fewer haemorrhage marks), so this does not say what other limits alone would do. It
+    says that on so few photographs the share of one source is that uncertain.
   With photographs of another camera or clinic, set the limits again on photographs of that kind. For one source to hold 5 %
   by itself with the bound that is used here, 86 of its photographs without such a mark are needed.
 - **What people drew differs from source to source**, so a "false" mark can be a lesion nobody drew, or one that was drawn as
@@ -157,9 +177,11 @@ RTX 2080 Ti). Another kind of machine draws ten others for the same seed, and it
   for nearly every weight: from its starting value of 1 to between 0.746 and 0.771 after the last stage, for all 24 million
   weights. Their standard deviations (0.0021) are within 2 % of each other. The ten passes therefore differ by a change of the
   same small size in every weight: the interval of a mark says how much the mark depends on such a change, not which weights the
-  photographs left open. The mean of the ten passes still scores higher than one pass at the mean weights (AUPR 0.497
-  against 0.462 on DDR's test photographs). Two settings that let the variances differ (a starting value of 0.1 with a faster
-  average of the estimate) lost 0.11 and 0.13 AUPR on DDR's validation photographs and were not used.
+  photographs left open. The mean of the ten passes still scores higher than one pass at the mean weights: AUPR 0.544 against
+  0.525 as the mean over the three sources' test photographs (most on DDR's, 0.497 against 0.462) and 0.601 against 0.589 on
+  the validation photographs. Two settings that let the variances differ (a starting value of 0.1 with a faster average of
+  the estimate; the second also with the squared gradient in place of IVON's estimate of the Hessian) lost 0.11 and 0.13
+  AUPR on DDR's validation photographs in the first stage and were not used.
 - **Licences of the photographs.** DDR is under CC BY-NC-SA 4.0 and IDRiD under CC BY 4.0. The drawings of MAPLES-DR are under
   CC BY 4.0; its photographs are those of Messidor, which may not be passed on and not be used commercially without leave.
   Take weights trained on them as for non-commercial research only. This is research software, no medical device.
