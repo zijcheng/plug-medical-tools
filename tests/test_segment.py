@@ -431,6 +431,13 @@ def with_report(words, calls, brightness=BRIGHT, on_turn=None, **how):
     return Agent(llm, [marker(**how), classifier(**EYE)], report=True).run(photograph(brightness), case_id='1', on_turn=on_turn), llm
 
 
+def test_a_call_of_no_tool_is_told_the_tools_of_the_conversation_it_stands_in():
+    # after the look the marking tool is not offered again: the refusal does not send the model back to it
+    result, llm = with_report([SEES, WRITES], [call('mark_lesions', case_id='1'), call('read_ecg', case_id='1'), call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
+    told = [json.loads(m['content']) for m in result['messages'] if m['role'] == 'tool' and m['name'] == 'read_ecg']
+    assert told == [{'error': 'no tool read_ecg here; the tools are classify_lesion, submit_decision'}] and result['model']['action'] == 'report'
+
+
 def test_a_run_whose_model_reasons_before_its_words_after_the_marks_has_a_name_of_its_own(monkeypatch):
     from medgemma_tools.llm import OpenAIServer
     server = OpenAIServer('http://localhost:8080/v1', 'medgemma-2-E4B-it')

@@ -209,21 +209,24 @@ LINE = re.compile(r'^\W*LESIONS?\W*:(.*)$', re.I | re.M)
 FORM = 'name | place in the image | clear or possible'                           # of a line, as LOOK, LOOK_MARKED and LIST_NOW give it
 
 
-def of_the_list(line):
+def of_the_list(line, names=()):
     """True where the text after 'LESION:' is a line of the model's list: it has its bars, or is a name of up to four words, or says
-    that there is none. No line of it: nothing at all, the form of a line said over, and a sentence of the model's planning
+    that there is none, or begins with one of the names it was given to use (a line with commas for its bars: 'hard exudates, lower
+    left, clear'). No line of it: nothing at all, the form of a line said over, and a sentence of the model's planning
     ('- Lesions: The tool marked some areas. I need to check if I see them.', MedGemma 2 E4B, 2026-12-23)"""
     words = plain(line)
     if not words or words == plain(FORM):
         return False
-    return '|' in line or len(line.split()) <= 4 or bool(re.match(r'\W*(none|no|not|nothing)\b', line, re.I))
+    named = any((words + ' ').startswith(plain(name) + ' ') for name in names)
+    return '|' in line or len(line.split()) <= 4 or bool(re.match(r'\W*(none|no|not|nothing)\b', line, re.I)) or named
 
 
 def notes(text, signs):
     """The answer to `look`: (its description, [{'sign', 'place', 'clear'}]), a sign once with all its places. The list is None where the
     model wrote none: then nobody knows what it saw. A name that is none of the signs stays as it was written. What begins like a line
     of the list and is none (`of_the_list`) stays in the description."""
-    lines = [line for line in LINE.findall(text) if of_the_list(line)]
+    names = list(signs) + ['other']
+    lines = [line for line in LINE.findall(text) if of_the_list(line, names)]
     seen, known = {}, {plain(name): name for name in signs}
     for line in lines:
         name, place, sure = ([part.strip(' .*`') for part in line.split('|')] + ['', ''])[:3]
@@ -236,7 +239,7 @@ def notes(text, signs):
         if place and place.lower() not in one['places']:
             one['places'].append(place.lower())
         one['clear'] = one['clear'] or bool(re.match('clear', sure, re.I))
-    said = '\n'.join(line.strip() for line in LINE.sub(lambda m: '' if of_the_list(m.group(1)) else m.group(0), text).splitlines() if line.strip())
+    said = '\n'.join(line.strip() for line in LINE.sub(lambda m: '' if of_the_list(m.group(1), names) else m.group(0), text).splitlines() if line.strip())
     return said, None if not lines else [dict(sign=s['sign'], place=', '.join(s['places']), clear=s['clear']) for s in seen.values()]
 
 
@@ -336,15 +339,25 @@ def parts_of(text):
     stands more than once, the last: a model that says the task over before it answers ('- FINDINGS: List the lesions found ...')
     wrote its answer after that. Only the last text of all does not displace an earlier one where it breaks off in the middle of a
     sentence: the turn ended there ('Let's refine: FINDINGS: Microaneurysms are scattered throughout the retina, haemorrhages are
-    present in the lower half'). And a part whose text stands before the text of a part that comes before it in the report is of
-    an earlier start, which the answer did not reach again: it is missing. The bars of its notes, 'spot | centre | clear', become
-    commas"""
+    present in the lower half'). Where there is no text to keep for it, of that last text the sentences it finished are taken.
+    A part is one paragraph: what the model thinks on after its report ('Wait, the prompt says ...', 'I will now generate the
+    final response.') stood in a paragraph of its own in all twelve recorded places, and is no part of the assessment. The task
+    of a part in the task's own words, quoted in a check after the report, displaces nothing either. And a part whose text stands
+    before the text of a part that comes before it in the report is of an earlier start, which the answer did not reach again:
+    it is missing. The bars of its notes, 'spot | centre | clear', become commas"""
     pieces = re.split(r'(?im)^\W*(%s)\W*?:' % '|'.join(PARTS), text)
     found, at = dict.fromkeys(PARTS, ''), {}
-    for n, (name, said) in enumerate(zip(pieces[1::2], pieces[2::2])):
-        said = ' '.join(re.sub(r'^[\s*#>-]+|\*\*|[\s*#]+$', ' ', line).strip() for line in said.strip().splitlines()).strip(' *')
+    for n, (name, text) in enumerate(zip(pieces[1::2], pieces[2::2])):
+        for paragraph in re.split(r'\n\s*\n', text):                              # a part is one paragraph: the first under its name that says anything
+            said = ' '.join(re.sub(r'^[\s*#>-]+|\*\*|[\s*#]+$', ' ', line).strip() for line in paragraph.strip().splitlines()).strip(' *')
+            if said:
+                break
         cut = 2 * n + 3 == len(pieces) and not re.search(r'[.!?]["\')\]]*$', said)
-        if not (cut and found[name.lower()]):
+        early = found[name.lower()] and any(at.get(before, -1) > at[name.lower()] for before in PARTS[:PARTS.index(name.lower())])
+        whole = re.match(r'(.*[.!?]["\')\]]*)\s', said) if cut and (early or not found[name.lower()]) else None
+        if whole:                                                                # nothing to keep under this name (none, or of an earlier start)
+            said, cut = whole.group(1), False
+        if not ((cut or said_over(name.lower(), said)) and found[name.lower()]):
             found[name.lower()], at[name.lower()] = re.sub(r'\s*\|\s*', ', ', said), n
     for i, part in enumerate(PARTS):
         if any(at.get(before, -1) > at.get(part, len(pieces)) for before in PARTS[:i]):

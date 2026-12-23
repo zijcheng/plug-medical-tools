@@ -64,6 +64,7 @@ LOOK_FIRST = 'look at the image with the marks first, then call again'
 # What a call is told that cannot be answered: it names no tool of the run, or not the case of the run. With the call that can be
 NO_TOOL = 'no tool %s here; the tools are %s'
 OTHER_CASE = 'this is case %s, and the call names %s; call %s again with case_id "%s"'
+NO_CASE, ANOTHER = 'no case that could be read', 'another'                       # what the call names, in OTHER_CASE
 AGAIN = 'This is no decision: %s. Put every finding into exactly one of the two lists, findings_present or findings_absent, and call submit_decision again.'
 
 
@@ -259,7 +260,7 @@ class Agent:
             if c['name'] not in names:
                 return {'error': NO_TOOL % (c['name'], ', '.join(names))}
             given = c['arguments'].get('case_id') if isinstance(c['arguments'], dict) else None
-            return {'error': OTHER_CASE % (case['id'], 'no case that could be read' if given in (None, '') else 'another', c['name'], case['id'])}
+            return {'error': OTHER_CASE % (case['id'], NO_CASE if given in (None, '') else ANOTHER, c['name'], case['id'])}
 
         def mark(tool):
             """a marking tool's answer; its marks and its picture are kept for the result"""
@@ -352,7 +353,7 @@ class Agent:
                         verdicts.update(v)
                     reply = answers[c['name']]
                 else:
-                    reply = refused(c, list(by_name) + ['submit_decision'])
+                    reply = refused(c, [s['function']['name'] for s in schemas])         # the tools this conversation is offered
                 messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                 if on_turn:
                     on_turn(look + messages, raw)
@@ -408,7 +409,7 @@ class Agent:
                 [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without them the name stays what it was
         what += [R.SYSTEM, R.LOOK, R.REPORT, R.again([]), R.again(None)] if self.report else []
         what += [R.LIST_NOW] if self.report and self.second_try else []
-        what += [NO_TOOL, OTHER_CASE]
+        what += [NO_TOOL, OTHER_CASE, NO_CASE, ANOTHER]
         what += [self.llm.AFTER_A_TOOL] if self.first and self.report and hasattr(self.llm, 'AFTER_A_TOOL') else []      # its turns in words follow a tool's answer there
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]

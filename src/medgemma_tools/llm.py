@@ -227,7 +227,7 @@ class OpenAIServer:
 
     def say(self, messages):
         if any(m.get('role') == 'tool' for m in messages):
-            # A tool has answered in this conversation: the one that marks lesions, before the model looks at its marks. Kept from
+            # A tool has answered in this conversation, or refused a call: the one that marks lesions, before the model looks at its marks. Kept from
             # reasoning there, MedGemma 2 E4B planned inside its answer in every such turn ('The user wants me to ...') and ended five
             # of six looks before the list of lesions. With the reasoning it has before a call, its words came as they were asked for
             # in five photographs of five, and sooner (llama.cpp on 8 CPU cores, photographs of IDRiD, 2026-12-23). Where no tool

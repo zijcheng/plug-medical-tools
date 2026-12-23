@@ -1,5 +1,6 @@
 """The report: the model looks before it knows a number, the tools read the image themselves, both go into what is written."""
 import json
+import re
 
 import numpy as np
 import pytest
@@ -180,7 +181,14 @@ def test_the_notes_are_read_whatever_their_spelling():
     assert R.notes('LESION: None. The retina looks healthy, with no lesion anywhere in it.', SIGNS)[1] == []       # long, and still the answer "none"
     assert R.notes('LESION: hard exudates', SIGNS)[1] == [dict(sign='hard exudates', place='', clear=False)]       # a few words without bars are a line
     assert R.notes('LESION: hard exudates lower right', SIGNS)[1] == [dict(sign='hard exudates lower right', place='', clear=False)]       # four words: still one
+    assert R.notes('LESION: pale patch lower right', SIGNS)[1] == [dict(sign='pale patch lower right', place='', clear=False)]             # also where they begin with no name it was given
     assert R.notes('- Lesions: The tool marked some areas.', SIGNS)[1] is None                                     # five: a sentence
+    # commas for its bars: a longer line that begins with a name it was given to use is a line of the list, kept as it was written
+    assert R.notes('LESION: hard exudates, lower left, clear', SIGNS)[1] == [dict(sign='hard exudates, lower left, clear', place='', clear=False)]
+    assert R.notes('LESION: hard exudates | centre | clear\nLESION: haemorrhages - lower left - possible', SIGNS)[1] == [
+        dict(sign='hard exudates', place='centre', clear=True), dict(sign='haemorrhages - lower left - possible', place='', clear=False)]
+    assert R.notes('LESION: other things that look odd here', SIGNS)[1] == [dict(sign='other things that look odd here', place='', clear=False)]
+    assert R.notes('LESION: lesion, moderate or worse here', {'lesion, moderate or worse': ''})[1] == [dict(sign='lesion, moderate or worse here', place='', clear=False)]
     for nothing in ('No lesion is to be seen anywhere in this photograph.', 'Not one that I can make out in this image.', 'Nothing here looks different from a healthy retina.'):
         assert R.notes('LESION: ' + nothing, SIGNS)[1] == [], nothing
     # a name with nothing after it is the heading of its planning, and the form of a line said over is no lesion called "name"
@@ -210,6 +218,19 @@ def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
     assert R.parts_of(whole + '\nASSESSMENT:')['assessment'] == 'Both fit.'
     assert R.parts_of(whole + '\nFINDINGS: I saw two spots (both clear).')['findings'] == 'I saw two spots (both clear).'      # a whole sentence: the last
     assert R.parts_of('FINDINGS: I saw') == dict(findings='I saw', measured='', assessment='')                              # the only text under its name stays
+    # After its report the model may think on ('... diabetic retinopathy.\n\nWait, the user asked for "one to three short sentences ...':
+    # seven of its 31 recorded reports of 2026-12-23 ended so). A part is one paragraph, the first under its name that says anything
+    fits = dict(findings='I saw none.', measured='0.9, sure.', assessment='Both fit.')
+    assert R.parts_of(whole + '\n\nWait, the prompt says: "no lists". I wrote none. Good.') == fits
+    assert R.parts_of('**FINDINGS:**\n\nI saw none.\n\n**MEASURED:**\n\n0.9, sure.\n\n**ASSESSMENT:**\n\nBoth fit.\r\n\r\nI will now generate the final response.') == fits
+    # and of a last text that broke off, the sentences it finished: where nothing stands under its name before, or only the task said over
+    assert R.parts_of(whole + ' Wait, the') == fits
+    assert R.parts_of(said + ' Wait, the prompt says "no')['assessment'] == 'Both fit.'
+    assert R.parts_of(whole + '\nFINDINGS: I saw two. And a third') == fits                                                # a second start keeps the part that was whole
+    # the task in its own words, quoted in a check after the report, displaces nothing; said over before the answer, the answer displaces it
+    tasks = re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', R.REPORT)
+    assert len(tasks) == 3 and R.parts_of(whole + '\n\nFinal check of the instructions:\n' + '\n'.join('* %s: %s' % task for task in tasks)) == fits
+    assert R.parts_of('\n'.join('%s: %s' % task for task in tasks) + '\n' + whole) == fits
 
 
 @pytest.mark.parametrize('part, words, wrong', [
