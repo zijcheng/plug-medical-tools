@@ -22,8 +22,14 @@ mark of the kind lies on no lesion of that kind that a person drew is at most `f
 so for every kind at once. The limit is the smallest value of a grid at which the one-sided Clopper-Pearson bound of that share is
 below `false_mark`; the share only falls as the limit rises, so no correction for having tried many limits is due (the argument
 of calibration.py). Three things are not promised. The share of images with such a mark of ANY kind: it can be as high as
-`false_mark` times the number of kinds. The share among images of one source, where the validation images come from several.
-And anything about lesions that get no mark: a marking tool overlooks lesions.
+`false_mark` times the number of kinds. The share among images of one source, where the validation images come from several:
+the bound over all images lets a few of them have such a mark, and those few may all be of one small source. And anything
+about lesions that get no mark: a marking tool overlooks lesions.
+
+Where the validation images come from several sources (clinics, cameras, data sets), name the source of each (`sources`). A
+limit then also keeps every source by itself within `false_mark`, as counted on its own images: a source that plainly fails
+raises the limit for all. That is a guard and no promise, for a few images cannot show a share of 5 %; and of images from a
+source that the validation images do not hold, nothing is known at all.
 
 Limits and the draws of a Bayesian network. Limits set with a seed (the same weights drawn for every image) are those of the
 networks that seed draws on that kind of device: with another seed, without one, or on another kind of device (the same seed
@@ -121,21 +127,29 @@ def low_end(mark):
     return mark['p'] if mark['low'] is None else mark['low']
 
 
-def mark_limits(worst, false_mark=0.05, delta=0.05):
+def mark_limits(worst, false_mark=0.05, delta=0.05, sources=None):
     """The limits of 'certain', one per kind; None where no limit of the grid can be shown to hold: no mark of that kind is certain.
 
     worst    [n, kinds]: for every validation image and kind, the highest low end (low_end) among its marks that lie on NO drawn
              lesion of the kind; -inf (or nan) where it has no such mark. One image per person.
+    sources  [n], or None: the source of every image, where they come from several
     With a limit t an image has a false certain mark exactly if its worst >= t. The limit is the smallest t of GRID at which the
-    upper bound of the share of such images, at confidence 1 - delta / kinds, is at most false_mark."""
+    upper bound of the share of such images, at confidence 1 - delta / kinds, is at most false_mark; and at which, of the images
+    of every source by itself, no more than the share false_mark have one (of 11 images: none)."""
     worst = np.asarray(worst, dtype=np.float64)
     if worst.ndim != 2:
         raise ValueError('expected worst [images, kinds], got %s' % (worst.shape,))
+    if sources is not None and len(sources) != len(worst):
+        raise ValueError('%d sources for %d images: name the source of every image' % (len(sources), len(worst)))
     worst, out = np.where(np.isnan(worst), -np.inf, worst), []
+    names = None if sources is None else np.asarray([str(s) for s in sources])
     for k in range(worst.shape[1]):
         wrong = (worst[:, k][:, None] >= GRID).sum(0)
-        fine = GRID[C.upper_bound(wrong, len(worst), delta / worst.shape[1]) <= false_mark]
-        out.append(float(fine.min()) if len(fine) else None)
+        fine = C.upper_bound(wrong, len(worst), delta / worst.shape[1]) <= false_mark
+        for source in ([] if names is None else sorted(set(names))):
+            own = names == source
+            fine = fine & ((worst[own, k][:, None] >= GRID).sum(0) <= np.floor(false_mark * own.sum() + 1e-9))
+        out.append(float(GRID[fine].min()) if fine.any() else None)
     return out
 
 
@@ -292,14 +306,17 @@ class SegmentationTool(MedicalTool):
         marks, labels = find(as_maps(maps, len(self.kinds)), self.cut, self.smallest, self.level)
         return worst_of(marks, touched(marks, labels, truth), len(self.kinds))
 
-    def calibrate(self, worst, false_mark=0.05, delta=0.05, passes=None):
+    def calibrate(self, worst, false_mark=0.05, delta=0.05, passes=None, sources=None):
         """Set the limits of 'certain' on validation images, and use them. worst: [n, kinds], one line of `self.worst` per image,
         one image per person. passes: how many passes the maps had (the interval of other passes is another interval); without it,
-        those of the tool's own network."""
+        those of the tool's own network. sources: the source of every image, where they come from several (mark_limits): the limits
+        then say how many images each source gave."""
         worst = np.asarray(worst, dtype=np.float64)
-        limits = mark_limits(worst, false_mark, delta)
+        limits = mark_limits(worst, false_mark, delta, sources)
+        names = None if sources is None else [str(source) for source in sources]
+        counted = {} if names is None else dict(sources={name: names.count(name) for name in sorted(set(names))})
         return self.use_limits(dict(made_from=self.made_from(), validated=True, images=int(len(worst)), samples=passes if passes is not None else self.own_passes, level=self.level,
-                                    allowed=dict(false_mark=false_mark, delta=delta), kinds=dict(zip(self.kinds, limits))))
+                                    allowed=dict(false_mark=false_mark, delta=delta), kinds=dict(zip(self.kinds, limits)), **counted))
 
     def use_limits(self, limits):
         """take limits made before; refused if they were made for other kinds, another version of the network, another way to cut
@@ -392,6 +409,9 @@ class SegmentationTool(MedicalTool):
         if self.limits:
             answer['certain_means'] = ('on validation images, at most %g %% had a certain mark where no lesion of the kind was drawn' % (100 * self.limits['allowed']['false_mark'])
                                        if self.validated else 'limits set by hand, not validated')
+            if self.validated and self.limits.get('sources'):                    # held source by source too: said, with what it does not cover
+                answer['certain_means'] += (', and at most %g %% of those of each of their %d sources; of images from another source nothing is known'
+                                            % (100 * self.limits['allowed']['false_mark'], len(self.limits['sources'])))
         answer['how_to_read'] = 'A mark shows where to look, it is no diagnosis. The tool overlooks lesions and marks things that are none: look at each place yourself.'
         return answer
 

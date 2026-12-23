@@ -202,10 +202,19 @@ def test_the_notes_are_read_whatever_their_spelling():
     # what is no line of the list stays in the description
     assert R.notes('The disc is on the left.\n%s\nLESION: hard exudates | centre | clear' % planning, SIGNS)[0] == 'The disc is on the left.\n%s' % planning
     assert R.notes('LESION: a pale area with a dark rim beside the optic disc | left | possible', SIGNS)[1][0]['place'] == 'left'       # with its bars, as long as it likes
+    # a number before the name, as in a numbered list, is no part of the line, and goes with it; a numbered sentence stays where it was
+    assert R.notes('1. The disc is on the left.\n2. LESION: hard exudates | centre | clear\n3) LESION: haemorrhages | lower left | possible', SIGNS) == (
+        '1. The disc is on the left.', [dict(sign='hard exudates', place='centre', clear=True), dict(sign='haemorrhages', place='lower left', clear=False)])
+    assert R.notes('10. LESION: hard exudates | centre | clear', SIGNS)[1] == [dict(sign='hard exudates', place='centre', clear=True)]       # a list may be longer than nine lines
+    assert R.notes('1. Lesions: The tool marked some areas. I need to check if I see them.', SIGNS)[1] is None      # a numbered sentence of its planning is none of its lines either
+    assert R.notes('2 lesions: hard exudates | centre | clear', SIGNS)[1] is None                                  # a count of lesions is no number of a list
+    assert R.notes('How many I see:\n2.\nLESION: hard exudates | centre | clear', SIGNS) == (
+        'How many I see:\n2.', [dict(sign='hard exudates', place='centre', clear=True)])                           # nor a number that ends the line before
 
 
 def test_the_bars_of_its_notes_are_not_shown():
     assert R.parts_of('FINDINGS: spot | centre | clear\nMEASURED: **0.9**, sure\nASSESSMENT: Both fit.') == dict(findings='spot, centre, clear', measured='0.9 , sure', assessment='Both fit.')
+    assert R.parts_of('FINDINGS: spot | centre | clear') == dict(findings='spot, centre, clear', measured='', assessment='')      # also where the answer is no whole report
 
 
 def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
@@ -221,15 +230,19 @@ def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
     whole = 'FINDINGS: I saw none.\nMEASURED: 0.9, sure.\nASSESSMENT: Both fit.'
     assert R.parts_of(whole + '\nFINDINGS: I saw') == R.parts_of(whole) == dict(findings='I saw none.', measured='0.9, sure.', assessment='Both fit.')
     assert R.parts_of(whole + '\nASSESSMENT:')['assessment'] == 'Both fit.'
-    assert R.parts_of(whole + '\nFINDINGS: I saw two spots (both clear).')['findings'] == 'I saw two spots (both clear).'      # a whole sentence: the last
+    # ... also where the answer before it is no whole report (`half` has no MEASURED): after a whole one a second start displaces nothing anyway (next test)
+    half = 'FINDINGS: I saw none.\nASSESSMENT: Both fit.'
+    assert R.parts_of(half + '\nFINDINGS: I saw') == R.parts_of(half) == dict(findings='I saw none.', measured='', assessment='Both fit.')
+    assert R.parts_of(half + '\nASSESSMENT:')['assessment'] == 'Both fit.'
+    assert R.parts_of(half + '\nFINDINGS: I saw two spots (both clear).')['findings'] == 'I saw two spots (both clear).'       # a whole sentence: the last
     assert R.parts_of('FINDINGS: I saw') == dict(findings='I saw', measured='', assessment='')                              # the only text under its name stays
     # only the last text of all can have been cut by the end of the turn: parts that end without a full stop displace the task said over
     over = '- FINDINGS: List the lesions found, each with its place.\n- MEASURED: Probability and variance.\n- ASSESSMENT: What follows from both.\n'
     assert R.parts_of(over + 'FINDINGS: A spot in the centre, clear\nMEASURED: 0.9, sure\nASSESSMENT: Both fit.') == dict(
         findings='A spot in the centre, clear', measured='0.9, sure', assessment='Both fit.')
     # a sentence may end with ! or ?, and behind its full stop with a quotation mark: such a last text is whole
-    assert R.parts_of(whole + '\nFINDINGS: I saw what the tool calls "two spots."')['findings'] == 'I saw what the tool calls "two spots."'
-    assert R.parts_of(whole + '\nASSESSMENT: Do both fit? They do!')['assessment'] == 'Do both fit? They do!'
+    assert R.parts_of(half + '\nFINDINGS: I saw what the tool calls "two spots."')['findings'] == 'I saw what the tool calls "two spots."'
+    assert R.parts_of(half + '\nASSESSMENT: Do both fit? They do!')['assessment'] == 'Do both fit? They do!'
     # a part that the answer did not reach again is missing, wherever the answer ended: after its FINDINGS, both parts that follow;
     # and where it began again with MEASURED, the ASSESSMENT that stands before that
     assert R.parts_of(said.rsplit('\n', 2)[0]) == dict(findings='A spot in the centre, clear.', measured='', assessment='')
@@ -244,12 +257,52 @@ def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
     assert R.parts_of(whole + ' Wait, the') == fits
     assert R.parts_of(said + ' Wait, the prompt says "no')['assessment'] == 'Both fit.'
     assert R.parts_of(whole + '\nFINDINGS: I saw two. And a third') == fits                                                # a second start keeps the part that was whole
+    assert R.parts_of(half + '\nFINDINGS: I saw two. And a third') == R.parts_of(half)                                     # ... also after an answer that is no whole report
     assert R.parts_of(again + '\nASSESSMENT: Both fit. Wait, the') == fits                                                 # of an earlier start is also what stands before a new MEASURED
     assert R.parts_of('FINDINGS: I saw none. The retina looks healthy. Wait, the')['findings'] == 'I saw none. The retina looks healthy.'      # all the sentences it finished
     # the task in its own words, quoted in a check after the report, displaces nothing; said over before the answer, the answer displaces it
     tasks = re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', R.REPORT)
     assert len(tasks) == 3 and R.parts_of(whole + '\n\nFinal check of the instructions:\n' + '\n'.join('* %s: %s' % task for task in tasks)) == fits
+    assert R.parts_of(half + '\n\nFinal check of the instructions:\n' + '\n'.join('* %s: %s' % task for task in tasks))['findings'] == 'I saw none.'       # also after no whole report
     assert R.parts_of('\n'.join('%s: %s' % task for task in tasks) + '\n' + whole) == fits
+
+
+def test_a_second_start_does_not_cost_a_whole_first_draft():
+    # The answer falls into starts: a new one begins with every name that does not come later in the report than the name before it.
+    # The report is the last start that is whole, all three parts from it; a later start that is not whole displaces nothing
+    whole = 'FINDINGS: I saw none.\nMEASURED: 0.9, sure.\nASSESSMENT: Both fit.'
+    fits = dict(findings='I saw none.', measured='0.9, sure.', assessment='Both fit.')
+    assert R.parts_of(whole + '\nFINDINGS: I saw two spots (both clear).') == fits                                        # a second start that went no further than its FINDINGS
+    assert R.parts_of(whole + '\nMEASURED: 0.9, very sure.') == fits                                                    # ... or that began with MEASURED
+    assert R.parts_of(whole + '\nASSESSMENT: Do both fit? They do!') == fits                                            # ... or that is the last part once more
+    second = 'FINDINGS: I saw two spots.\nMEASURED: 0.9, very sure.\nASSESSMENT: Both fit well.'
+    better = dict(findings='I saw two spots.', measured='0.9, very sure.', assessment='Both fit well.')
+    assert R.parts_of(whole + '\n' + second) == better                                                                  # two whole drafts: the second
+    assert R.parts_of(whole + '\n' + second + '\nFINDINGS: I saw three') == better                                      # ... and a third start that broke off: still the second
+    assert R.parts_of(whole + '\n' + second + ' Wait, the') == better                                                   # whole with the sentences that its last text finished
+    assert R.parts_of(whole + '\n' + second.replace('well.', 'well, and the')) == fits                                  # not whole: its last text finished no sentence
+    # The model checks itself against the task, name by name (two recorded answers of 2026-12-23, there with numbers:
+    # '3. FINDINGS: lesions with place and clear/possible? Yes.'). A start that asks is no report, whether or not it quotes the number
+    check = ['FINDINGS: lesions with place and clear/possible? Yes.', 'MEASURED: probability, variance, and plain words for certainty? Yes.', 'ASSESSMENT: what follows from both? Yes.']
+    assert R.parts_of(whole + ''.join('\n- ' + line for line in check)) == fits
+    assert R.parts_of(whole + ''.join('\n%d. %s' % (n, line) for n, line in enumerate(check, 3))) == fits
+    assert R.parts_of(whole + ''.join('\n- ' + line for line in [check[0], 'MEASURED: probability 0.9 and variance given? Yes.', check[2]])) == fits
+    # nor is a start with a part that is the task said over, or with an empty part: no part of it is taken, not even those that are answers
+    tasks = re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', R.REPORT)
+    assert R.parts_of(whole + '\nFINDINGS: %s\nMEASURED: 0.9, very sure.\nASSESSMENT: Both fit well.' % tasks[0][1]) == fits
+    assert R.parts_of(whole + '\nFINDINGS:\nMEASURED: 0.9, very sure.\nASSESSMENT: Both fit well.') == fits
+    # Where no start is whole, everything is as before. The task said over in other words has all three parts, but quotes no number:
+    # the answer after it, which ended after its MEASURED, has no assessment. And two parts are no whole start
+    over = 'FINDINGS: List the lesions found, each with its place.\nMEASURED: Probability and variance.\nASSESSMENT: What follows from both.'
+    assert R.parts_of(over + '\nFINDINGS: I saw two.\nMEASURED: 0.9, sure.') == dict(findings='I saw two.', measured='0.9, sure.', assessment='')
+    assert R.parts_of('FINDINGS: I saw none.\nMEASURED: 0.9, sure.') == dict(findings='I saw none.', measured='0.9, sure.', assessment='')
+    # three parts in another order than the report's are two starts, and none of them whole: the assessment is of the earlier one
+    assert R.parts_of('FINDINGS: I saw none.\nASSESSMENT: Both fit at 0.9.\nMEASURED: 0.9, sure.') == dict(findings='I saw none.', measured='0.9, sure.', assessment='')
+    # a number before a name, as in a numbered list, is no part of the name; a count is no such number, nor is a number that ends the line before
+    assert R.parts_of('1. FINDINGS: I saw none.\n2. MEASURED: 0.9, sure.\n3. ASSESSMENT: Both fit.') == fits
+    assert R.parts_of('1) FINDINGS: I saw none.\n2) MEASURED: 0.9, sure.\n3) ASSESSMENT: Both fit.') == fits
+    assert R.parts_of('3 findings: a spot, a blot and a scar.') == dict(findings='', measured='', assessment='')
+    assert R.parts_of('FINDINGS: I saw none.\nMEASURED: The probability in per cent is\n90.\nASSESSMENT: Both fit.')['measured'] == 'The probability in per cent is 90.'
 
 
 @pytest.mark.parametrize('part, words, wrong', [

@@ -97,6 +97,36 @@ def test_the_limit_is_the_lowest_at_which_few_enough_images_have_a_wrong_certain
     assert S.mark_limits(two, false_mark=0.05) == [0.701, 0.001]
 
 
+def test_a_limit_keeps_every_source_of_the_validation_images_within_the_share_too():
+    # The 100 images and three wrong marks of the test above (low ends 0.30, 0.50, 0.70, in the first three images): over all of
+    # them one image may be wrong at 5 %, so the limit is 0.501. Now the images come from two sources. Of 10 images 5 % is half an
+    # image: none of them may have a wrong certain mark. Of 90 it is four, of 20 one.
+    worst = np.full((100, 1), -np.inf)
+    worst[:3, 0] = 0.30, 0.50, 0.70
+
+    def held(sources, false_mark=0.05, worst=worst):
+        return S.mark_limits(worst, false_mark, sources=sources)
+    assert held(['a'] * 90 + ['b'] * 10) == [0.501]                               # all three are of a, which may have four: as without sources
+    assert held(['a', 'a', 'b'] + ['a'] * 88 + ['b'] * 9) == [0.701]              # the one at 0.70 is of b, which may have none: above it
+    assert held(['b', 'a', 'a'] + ['a'] * 88 + ['b'] * 9) == [0.501]              # the one at 0.30 is: the limit over all leaves it out already
+    assert held(['a', 'a', 'b'] + ['a'] * 78 + ['b'] * 19) == [0.501]             # b has 20 images: one of 20 is 5 %, and it may have that one
+    # at 8 % all three may be wrong over all (0.001, the test above); of b's 20 images only one may (1.6), and b has two of them
+    assert held(['a', 'b', 'b'] + ['a'] * 79 + ['b'] * 18, false_mark=0.08) == [0.501]
+    assert held([1, 1, 2] + [1] * 88 + [2] * 9) == held(np.array(['a', 'a', 'b'] + ['a'] * 88 + ['b'] * 9)) == [0.701]      # however sources are named
+    # a wrong mark that no limit leaves out, in a source that may have none: no mark of the kind is certain
+    assert held(['a', 'a', 'b'] + ['a'] * 88 + ['b'] * 9, worst=np.where(worst == 0.70, 1.0, worst)) == [None]
+    assert S.mark_limits(np.where(worst == 0.70, 1.0, worst), 0.05) == [0.501]    # without sources that one image is the one that may be wrong
+    # The count a source may have is a whole number: 29 of 100 at 29 %, though 0.29 x 100 is 28.999999999999996 in a computer. (Over
+    # all 1,100 images 29 are 2.6 %, far below.)
+    many = np.full((1100, 1), -np.inf)
+    many[:29, 0] = 0.70
+    assert held(['b'] * 100 + ['a'] * 1000, false_mark=0.29, worst=many) == [0.001]
+    many[29, 0] = 0.70                                                            # thirty of the hundred are too many
+    assert held(['b'] * 100 + ['a'] * 1000, false_mark=0.29, worst=many) == [0.701]
+    with pytest.raises(ValueError, match='2 sources for 100 images: name the source of every image'):
+        held(['a', 'b'])
+
+
 # ------------------------------------------------------------------ the tool
 def marker(limits=None, passes=1, **more):
     """A tool that marks, in every image, a block of haemorrhage at rows 2-3, columns 4-5 of a map of 10 x 10 (0.9) and one pixel of
@@ -169,6 +199,30 @@ def test_the_tool_sets_its_limits_on_validation_images_and_refuses_those_of_othe
         marker(version='stage 3', level=0.9).load_limits(tmp_path / 'limits.json')
     with pytest.warns(UserWarning, match='no version'):                          # without a name for the weights nothing could tell them apart
         marker(limits=[0.5, 0.5]).save_limits(tmp_path / 'unnamed.json')
+
+
+def test_limits_set_with_the_sources_of_the_images_keep_them_and_the_model_is_told_what_they_cover(tmp_path):
+    # Two kinds share the allowed chance, so each is held at 97.5 %: the bound for 1 of 100 is 0.0545, for 2 of 100 0.0704. At 6 %
+    # one image may have a wrong certain exudate over all, so the limit is 0.501 (wrong marks at 0.30, 0.50 and 0.70). The image
+    # with the one at 0.70 is of source b, and of b's 10 images none may have one (6 % of 10 is 0.6): 0.701.
+    tool, case = marker(version='stage 3'), {'id': '1', 'image': photograph()}
+    worst = np.full((100, 2), -np.inf)
+    worst[:3, 1] = 0.30, 0.50, 0.70
+    over_all = tool.calibrate(worst, false_mark=0.06, passes=1)
+    assert over_all['kinds'] == {'haemorrhages': 0.001, 'hard exudates': 0.501} and 'sources' not in over_all
+    assert [m['certain'] for m in tool.read(case)['marks']] == [True, True]      # the exudate of the tool is at 0.6
+    assert tool.read(case)['answer']['certain_means'] == 'on validation images, at most 6 % had a certain mark where no lesion of the kind was drawn'
+    limits = tool.calibrate(worst, false_mark=0.06, passes=1, sources=['a', 'a', 'b'] + ['a'] * 88 + ['b'] * 9)
+    assert limits['kinds'] == {'haemorrhages': 0.001, 'hard exudates': 0.701} and limits['sources'] == {'a': 90, 'b': 10} and limits['images'] == 100
+    assert [m['certain'] for m in tool.read(case)['marks']] == [True, False]
+    assert tool.read(case)['answer']['certain_means'] == ('on validation images, at most 6 % had a certain mark where no lesion of the kind was drawn, and at most 6 % '
+                                                          'of those of each of their 2 sources; of images from another source nothing is known')
+    tool.save_limits(tmp_path / 'limits.json')
+    again = marker(version='stage 3')
+    assert again.load_limits(tmp_path / 'limits.json') == limits                 # the sources stay with the limits
+    assert again.read(case)['answer'] == tool.read(case)['answer']
+    again.use_limits(dict(limits, validated=False))                              # limits that nobody validated promise nothing of any source
+    assert again.read(case)['answer']['certain_means'] == 'limits set by hand, not validated'
 
 
 def test_the_picture_has_a_line_round_every_mark_and_leaves_the_mark_to_be_seen():

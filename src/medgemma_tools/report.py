@@ -203,7 +203,7 @@ def again(seen, marked=False):
         '- %s there: %s%s' % ('clearly' if s['clear'] else 'possibly', s['sign'], ', ' + s['place'] if s['place'] else '') for s in seen))       # "clear" alone was read as "not there"
 
 
-LINE = re.compile(r'^\W*LESIONS?\W*:(.*)$', re.I | re.M)
+LINE = re.compile(r'^\W*(?:\d+[.)][^\w\n]*)?LESIONS?\W*:(.*)$', re.I | re.M)    # a number may stand before the name, on its line: '1. LESION: ...', '2) LESION: ...'
 
 
 FORM = 'name | place in the image | clear or possible'                           # of a line, as LOOK, LOOK_MARKED and LIST_NOW give it
@@ -335,7 +335,13 @@ def ask(result):
 
 # ------------------------------------------------------------------------------------- what the model writes
 def parts_of(text):
-    """{'findings', 'measured', 'assessment'}: the text the model wrote under each name, '' where there is none. Under a name that
+    """{'findings', 'measured', 'assessment'}: the text the model wrote under each name, '' where there is none. A number may stand
+    before a name, on its line: '1. FINDINGS: ...'. The texts fall into starts: a new start begins with every name that does not come
+    later in the report than the name before it. A start is whole where it has all three parts, none of them empty, the task said over
+    or with a question in it (a model that checks itself: '- FINDINGS: lesions with place and clear/possible? Yes.'), its MEASURED
+    holds a digit (the task said over in other words, 'Probability and variance.', holds none) and the end of the turn did not cut it.
+    The report is the last whole start, all three parts from it: a later start that is not whole (a second draft that was not finished,
+    a check list, the task quoted in a final check) displaces nothing. The rest holds where no start is whole. Under a name that
     stands more than once, the last: a model that says the task over before it answers ('- FINDINGS: List the lesions found ...')
     wrote its answer after that. Only the last text of all does not displace an earlier one where it breaks off in the middle of a
     sentence: the turn ended there ('Let's refine: FINDINGS: Microaneurysms are scattered throughout the retina, haemorrhages are
@@ -345,8 +351,8 @@ def parts_of(text):
     of a part in the task's own words, quoted in a check after the report, displaces nothing either. And a part whose text stands
     before the text of a part that comes before it in the report is of an earlier start, which the answer did not reach again:
     it is missing. The bars of its notes, 'spot | centre | clear', become commas"""
-    pieces = re.split(r'(?im)^\W*(%s)\W*?:' % '|'.join(PARTS), text)
-    found, at = dict.fromkeys(PARTS, ''), {}
+    pieces = re.split(r'(?im)^\W*(?:\d+[.)][^\w\n]*)?(%s)\W*?:' % '|'.join(PARTS), text)
+    found, at, starts = dict.fromkeys(PARTS, ''), {}, []
     for n, (name, text) in enumerate(zip(pieces[1::2], pieces[2::2])):
         for paragraph in re.split(r'\n\s*\n', text):                              # a part is one paragraph: the first under its name that says anything
             said = ' '.join(re.sub(r'^[\s*#>-]+|\*\*|[\s*#]+$', ' ', line).strip() for line in paragraph.strip().splitlines()).strip(' *')
@@ -357,8 +363,14 @@ def parts_of(text):
         whole = re.match(r'(.*[.!?]["\')\]]*)\s', said) if cut and (early or not found[name.lower()]) else None
         if whole:                                                                # nothing to keep under this name (none, or of an earlier start)
             said, cut = whole.group(1), False
+        if not starts or PARTS.index(name.lower()) <= PARTS.index(starts[-1][-1][0]):       # a name that does not come later than the one before it: a new start
+            starts.append([])
+        starts[-1].append((name.lower(), said, cut))
         if not ((cut or said_over(name.lower(), said)) and found[name.lower()]):
             found[name.lower()], at[name.lower()] = re.sub(r'\s*\|\s*', ', ', said), n
+    for start in starts[::-1]:                                                   # the report is the last start that is whole; its second text is its MEASURED
+        if len(start) == len(PARTS) and re.search(r'\d', start[1][1]) and not any(cut or not said or '?' in said or said_over(part, said) for part, said, cut in start):
+            return {part: re.sub(r'\s*\|\s*', ', ', said) for part, said, cut in start}
     for i, part in enumerate(PARTS):
         if any(at.get(before, -1) > at.get(part, len(pieces)) for before in PARTS[:i]):
             found[part] = ''

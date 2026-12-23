@@ -475,13 +475,32 @@ def test_what_the_command_line_is_told_reaches_the_page_and_its_agent(tmp_path, 
     assert [address[0] for address in served[1::2]] == ['0.0.0.0', '127.0.0.1'] and 'https://eyes.example.org/' in out          # behind an address of one's own: the tunnel alone
 
 
-def test_near_by_and_online_at_once_the_tunnel_does_not_lead_to_another_program():
+def test_near_by_and_online_at_once_the_tunnel_does_not_lead_to_another_program(monkeypatch):
+    ways = (dict(online=True), dict(public_url='https://eyes.example.org'))
     with socket.socket() as other:                                           # a notebook, say, that listens to this machine alone
         other.bind(('127.0.0.1', 0))
         other.listen()
-        for how in (dict(online=True), dict(public_url='https://eyes.example.org')):
+        port = other.getsockname()[1]
+        for how in ways:
             with pytest.raises(OSError):
-                P.check(host='0.0.0.0', port=other.getsockname()[1], **how)
+                P.check(host='0.0.0.0', port=port, **how)
+        # Linux refuses a page that listens everywhere while another program has the port on one address: there the lines above pass
+        # whether 127.0.0.1 is asked or not. So the same again with a stand-in for a system that lets the page start: only 127.0.0.1 is taken
+        asked = []
+
+        class Server:
+            def __init__(self, address, handler):
+                asked.append(address)
+                if address[0] == '127.0.0.1':
+                    raise OSError('this address is taken')
+
+            def server_close(self):
+                pass
+        monkeypatch.setattr(P, 'Server', Server)
+        for how in ways:
+            with pytest.raises(OSError):
+                P.check(host='0.0.0.0', port=port, **how)
+    assert asked == [('0.0.0.0', port), ('127.0.0.1', port)] * 2
 
 
 def test_online_without_the_program_is_said_before_the_model_is_loaded(monkeypatch):

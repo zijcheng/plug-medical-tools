@@ -150,6 +150,32 @@ def test_the_server_is_asked_and_read_as_the_interface_says():
     assert 'tool_calls' not in body['messages'][3] and body['messages'][3]['reasoning'] == body['messages'][3]['reasoning_content'] == 'thinking'      # for vLLM, for llama.cpp
 
 
+def test_a_server_that_sends_the_arguments_of_a_call_in_another_form_is_read_too(monkeypatch):
+    """The interface says a string of JSON. Servers other than llama.cpp and vLLM also send the object itself, null, or no arguments at all"""
+    sent = [{'name': 'a', 'arguments': '{"case_id": "7"}'},                      # a string of JSON: read
+            {'name': 'b', 'arguments': {'case_id': '8'}},                        # the object itself: taken as it is
+            {'name': 'c', 'arguments': None},                                    # null
+            {'name': 'd'},                                                       # no arguments at all
+            {'name': 'e', 'arguments': ['9']}, {'name': 'f', 'arguments': 9},    # neither a string nor an object
+            {'name': 'g', 'arguments': '{"case_id": '}]                          # a string that broke off
+    message = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'c%d' % i, 'type': 'function', 'function': function} for i, function in enumerate(sent)]}
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            pass
+
+        def read(self, *n):
+            return json.dumps({'choices': [{'message': message}]}).encode()
+    monkeypatch.setattr(L, 'ask', lambda request, timeout: Answer())
+    out = L.OpenAIServer('http://localhost:8080/v1', 'm')([{'role': 'user', 'content': 'x'}], [])
+    # None: not guessed, and nothing raises. The agent tells the model that the call names no case it could read, and to call again
+    assert out['tool_calls'] == [{'name': 'a', 'arguments': {'case_id': '7'}}, {'name': 'b', 'arguments': {'case_id': '8'}}, {'name': 'c', 'arguments': None},
+                                 {'name': 'd', 'arguments': None}, {'name': 'e', 'arguments': None}, {'name': 'f', 'arguments': None}, {'name': 'g', 'arguments': None}]
+
+
 def test_a_server_that_refuses_and_one_that_is_not_there():
     from argparse import Namespace
 
