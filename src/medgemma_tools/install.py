@@ -61,6 +61,8 @@ ENGINE = 'https://github.com/ggml-org/llama.cpp/releases/download/%s/llama-%s-bi
 REPOSITORY, REVISION = 'ggml-org/medgemma-2-E4B-it-GGUF', '4f44cb925ca052cb7152d759c0edfcfea68a6116'
 MODEL = {'model': ('medgemma-2-E4B-it-Q4_K_M.gguf', 5648984352, 'dd1faa93f7ad4c163101340870d38a33d16d1006701290d96fc515fe5341da6f'),
          'eyes': ('mmproj-medgemma-2-E4B-it-Q8_0.gguf', 559874688, '86798ce6d3173405129548f89a0f61f1ef136e30c5d1d54fccdfcece9b3e4f4a')}
+LESIONS_REPO, LESIONS_REV = 'ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d', 'a2cfcb594e483d8baa17f24e1152009641cb9847'
+LESIONS_MODEL = ('fundus_lesions_pretrained.safetensors', 'model.safetensors', 138428676, 'a7a7cb45b92328f7c9a8e581eec3944fd435d37fae8cbf340b1319c5f987c6d2')
 REST = 2 << 30                                                   # bytes of everything else, with room to unpack it
 
 ALONE = ('-I', '-X', 'utf8')                                     # Python without what else is on this laptop, and with every letter a folder's name may hold
@@ -398,6 +400,17 @@ def get_model(home, progress):
         fetch('https://huggingface.co/%s/resolve/%s/%s' % (REPOSITORY, REVISION, name), to, size, sha256, progress.came)
         there(to, size, sha256)                                  # noted: not worked out again at the next update
     return paths
+
+
+def get_lesion_model(home):
+    """Public MIT-licensed pretrained binary fundus lesion localizer -> eye/fundus_lesions_pretrained.safetensors"""
+    local_name, remote_name, size, sha256 = LESIONS_MODEL
+    to = home / 'eye' / local_name
+    if there(to, size, sha256):
+        return to
+    fetch('https://huggingface.co/%s/resolve/%s/%s' % (LESIONS_REPO, LESIONS_REV, remote_name), to, size, sha256)
+    there(to, size, sha256)
+    return to
 
 
 def unpack(archive, folder):
@@ -881,6 +894,12 @@ def put_together(home, uv, before, now, eye, has_eye, hf, refresh=None, eye_sour
                     card = get_eye(home, python, None, None)
             else:
                 card = get_eye(home, python, eye, hf)
+            try:
+                get_lesion_model(home)
+            except Stopped as why:
+                if STOP.is_set():
+                    raise
+                say('  Note: could not fetch the pretrained lesion localizer (%s); the eye classifier still runs without it.' % why)
         else:
             card = make_practice(home, python, again=not now or now != before.get('version'))
         own = Path(before.get('tool') or card)

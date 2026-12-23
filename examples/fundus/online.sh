@@ -9,8 +9,12 @@ for program in python medgemma-tools curl llama-server cloudflared; do
     command -v "$program" >/dev/null || { echo "The program $program is not found. Line 5 of this script says what it needs; is the Python environment active?" >&2; exit 1; }
 done
 [ -f examples/fundus/tool.limits.json ] || python examples/fundus/limits.py || exit 1
-marks=                                                           # the network that marks where the lesions are, where its weights are:
-[ -f "$FUNDUS_DR/lesions.pt" ] && marks="--tool examples/fundus/lesions.yaml"     # MedGemma is shown its marks before the classifier gives a number
+marks=                                                           # the pretrained binary lesion localizer, where its weights are:
+if [ -f "$FUNDUS_DR/fundus_lesions_pretrained.safetensors" ]; then
+    marks="--tool examples/fundus/lesions.yaml --triage-first"
+elif [ -f "$FUNDUS_DR/lesions.pt" ]; then
+    marks="--tool examples/fundus/lesions_bayesian.yaml --triage-first"
+fi
 
 echo "Starting MedGemma 2 ..."
 port=$(python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1       # one that is free

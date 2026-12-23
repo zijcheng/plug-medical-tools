@@ -1,31 +1,20 @@
-# A Bayesian network that marks WHERE the lesions of diabetic retinopathy are. MedGemma asks it first, is shown the photograph
-# with its marks, and looks at the marked places before the classifier (tool.yaml) gives its number.
-# Its weights are not in this repository: README.md beside this card.
+# Pretrained binary fundus lesion localizer (MIT license: ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d, trained on
+# DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions). Used selectively under the MedRAX triage-first workflow to show MedGemma 2
+# where suspicious retinal lesions are; the calibrated Bayesian classifier (tool.yaml) and safety guard decide doctor referral.
 name: mark_retinal_lesions
-description: Marks the places in one colour photograph of the retina where it finds lesions of diabetic retinopathy (microaneurysms, haemorrhages, hard exudates, cotton-wool spots), each with its probability and how certain it is.
+description: Marks suspicious lesion regions in one colour photograph of the retina to guide visual inspection.
 modality: colour fundus photograph
-kinds: [microaneurysms, haemorrhages, hard exudates, cotton-wool spots]     # one per map of the network, in its order
+kinds: [suspicious lesion]
 
-loader: lesions:load                        # module:function, found next to this card (lesions.py)
-checkpoint: ${FUNDUS_DR}/lesions.pt         # FUNDUS_DR: the folder of the weights, from the environment
-loader_args: {pos_weight: 10}               # in training a lesion pixel counted 10 times: taken out of the probabilities again
-samples: 10                                 # passes per photograph, each with weights of its own ...
-seed: 0                                     # ... the same 10 for every photograph: read twice, it gets the same marks
+loader: lesions:load_pretrained
+checkpoint: ${FUNDUS_DR}/fundus_lesions_pretrained.safetensors
+cut: 0.5
+smallest: 16
+told: 5
 
-# From which probability a pixel belongs to a mark (cut) and the fewest pixels of a mark (smallest) were chosen on validation
-# photographs, with the limits: they are read from the limits file. A card that names its own takes only limits set with them.
-told: 3                                     # of each kind MedGemma is told the 3 largest marks one by one, and how many there are
-false_mark: 0.05                            # allowed, kind by kind: 5 % of the validation photographs with a 'certain' mark of the kind on no drawn lesion of it
-limits: ${FUNDUS_DR}/lesions.limits.json    # of 'certain': they come with the weights, and are refused with any other weights
+notes: >-
+  Suspicious regions are outlined by a pretrained fundus lesion U-Net (SE-ResNeXt50-32x4d, MIT) to show MedGemma where to look.
+  Under the triage-first workflow, clearly normal eyes skip localization; the calibrated Bayesian classifier and guard decide referral.
 
-notes: >-                                    # shown on the page of the app: `medgemma-tools app`
-  The marks show where to look. They are no diagnosis: the network that draws them overlooks lesions, and it marks things that are none.
-  What makes a mark certain (a full line) was set on photographs of three collections. With another camera or clinic nothing is known
-  of it, and certain marks may be wrong far more often: set the limits again on photographs of that kind.
-
-# How each kind looks, for MedGemma, which is to look at the marked places itself
 looks:
-  microaneurysms: tiny red dots
-  haemorrhages: dark red blots or patches of blood
-  hard exudates: bright yellow, sharp edge
-  cotton-wool spots: pale, soft edge
+  suspicious lesion: retinal lesion (microaneurysm, haemorrhage, hard exudate, or cotton-wool spot)

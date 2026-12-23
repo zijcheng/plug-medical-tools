@@ -103,7 +103,7 @@ def make_agent(a, report=False):
         raise SystemExit('--report: the model has to look at the image itself, and --blind keeps it from it')
     tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
     return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated, second_try=a.second_try,
-                 report=(report and not a.blind) if a.report is None else a.report)
+                 report=(report and not a.blind) if a.report is None else a.report, triage_first=getattr(a, 'triage_first', False))
 
 
 def run(a):
@@ -287,6 +287,8 @@ def main(argv=None):
                                                                                'saw and what the tools measured (default: only for `phone`)')
         p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case; '
                                                                      'with a report, also ask once for the list of lesions that its look ended without')
+        p.add_argument('--triage-first', action='store_true', help='MedRAX triage-first mode: run the classifier first and invoke lesion localization only when '
+                                                                   'a case is positive, uncertain, or out-of-distribution (skips localization on clearly normal images)')
 
     p = sub.add_parser('run', help='one case through the agent')
     agent_options(p)

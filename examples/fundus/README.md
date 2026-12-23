@@ -30,9 +30,10 @@ sh examples/fundus/online.sh                       # needs llama.cpp and cloudfl
 | [`fundus_crop.py`](fundus_crop.py) | The crop. **For non-commercial use only** ([why](#licence-of-the-crop)) |
 | [`limits.py`](limits.py) | Copies the limits that came with the weights. It refuses them where the file name of the weights, the passes, the finding or the allowed errors are others than the card's |
 | [`online.sh`](online.sh) | Starts [MedGemma 2 with 4 bits a weight](../../README.md#medgemma-2), then the page at an address on the internet |
-| [`lesions.yaml`](lesions.yaml) | The card of the network that marks [where the lesions are](#where-the-lesions-are): Bayesian, 10 passes |
-| [`lesions_deterministic.yaml`](lesions_deterministic.yaml) | The card of the same network trained without uncertainty of its weights: one pass |
-| [`lesions.py`](lesions.py) | Their loader, the preparation of an image, and the network itself |
+| [`lesions.yaml`](lesions.yaml) | Default **pretrained binary lesion localizer** (`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`, MIT, public): outlines suspicious regions to guide MedGemma 2 under `--triage-first` |
+| [`lesions_bayesian.yaml`](lesions_bayesian.yaml) | Optional 4-class continual-learning Bayesian segmentator (10 passes, private weights) |
+| [`lesions_deterministic.yaml`](lesions_deterministic.yaml) | Optional 4-class continual-learning deterministic segmentator (1 pass, private weights) |
+| [`lesions.py`](lesions.py) | Loaders for both the pretrained binary localizer (`load_pretrained`) and the 4-class continual-learning models (`load`) |
 
 ## What a result says
 
@@ -56,18 +57,24 @@ sh examples/fundus/online.sh                       # needs llama.cpp and cloudfl
 
 ## Where the lesions are
 
-A second network marks the places where it finds microaneurysms, haemorrhages, hard exudates and cotton-wool spots. With its
-card in front of the classifier's, MedGemma 2 has to ask it first. It is shown the photograph with a line round every marked
-place, looks at those places itself and notes what it sees, and only then is the classifier asked for its number
-([how such a case goes](../../README.md#a-tool-that-marks-where-to-look)).
+By default (`lesions.yaml`), the app uses a public MIT-licensed **pretrained binary fundus lesion localizer**
+([`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`](https://huggingface.co/ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d),
+trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 × 1,024 with Dice loss, collapsing `1 - p(background)` into a single
+binary `"suspicious lesion"` map — 0.728 pooled binary Dice / 0.573 IoU on IDRiD test samples, 0 false blobs on clean normal eyes).
+Under the **MedRAX / MedAgent-Pro triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`),
+the Bayesian DR classifier runs first: **clearly normal eyes skip localization completely** (keeping healthy eyes clean), while positive
+or uncertain cases trigger the binary localizer to show MedGemma 2 where to look. The calibrated Bayesian classifier's 95 % credible
+interval and safety guard decide whether to report or refer to a doctor.
 
 ```bash
-export FUNDUS_DR=/the/folder/of/the/weights        # now with lesions.pt and lesions.limits.json in it too
-medgemma-tools phone --tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml --llm mock
+export FUNDUS_DR=/the/folder/of/the/weights        # with fundus_lesions_pretrained.safetensors (fetched automatically by install.py)
+medgemma-tools phone --tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml --triage-first --llm mock
 ```
 
-`online.sh` and the app (`medgemma-tools app`) take the marking network in by themselves where `lesions.pt` lies in the folder
-of the weights. Without that file both run as before, with the classifier alone.
+`online.sh` and the app (`medgemma-tools app`) pick up `lesions.yaml` automatically whenever `fundus_lesions_pretrained.safetensors` is
+present (and `install.py` downloads it automatically from Hugging Face during install or Update with SHA-256 verification).
+
+Optional 4-class continual-learning cards (`lesions_bayesian.yaml` and `lesions_deterministic.yaml`) are also kept below for comparison:
 
 - **The marks decide nothing.** Report or refer stays with the classifier's limits, MedGemma and the guard. A mark tells
   MedGemma where to look; a lesion it then sees clearly there counts like one it found by itself.

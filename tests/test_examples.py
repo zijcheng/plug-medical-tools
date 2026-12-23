@@ -178,11 +178,16 @@ def test_the_page_starts_when_the_model_is_there_and_both_end_together(online):
 
 
 def test_the_network_that_marks_lesions_is_asked_too_where_its_weights_are(online, tmp_path):
-    start, _ = online
-    (tmp_path / 'lesions.pt').touch()                                        # in the folder of the weights (FUNDUS_DR)
+    start, log = online
+    (tmp_path / 'lesions.pt').touch()                                        # fallback 4-class Bayesian card when pretrained file is absent
     status, problem, lines = start()
     assert status == 0, problem
-    assert lines[1].startswith('page phone --tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml --require-validated --second-try --online ')
+    assert lines[1].startswith('page phone --tool examples/fundus/lesions_bayesian.yaml --triage-first --tool examples/fundus/tool.yaml --require-validated --second-try --online ')
+    log.unlink()
+    (tmp_path / 'fundus_lesions_pretrained.safetensors').touch()             # default pretrained binary localizer takes precedence
+    status, problem, lines = start()
+    assert status == 0, problem
+    assert lines[1].startswith('page phone --tool examples/fundus/lesions.yaml --triage-first --tool examples/fundus/tool.yaml --require-validated --second-try --online ')
 
 
 def staying(online, **other):

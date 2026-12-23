@@ -303,11 +303,11 @@ def test_what_is_there_already_needs_no_room(tmp_path, monkeypatch):
 def test_what_is_fetched_is_named_exactly():
     sh, ps1, py = ((ROOT / name).read_text(encoding='utf-8') for name in ('install.sh', 'install.ps1', 'src/medgemma_tools/install.py'))
     sums = re.findall(r'\b[0-9a-f]{64}\b', sh + ps1 + py)
-    assert len(sums) == len(set(sums)) == 3 + 1 + 4 + 2                      # uv for each system, llama.cpp for each, MedGemma 2 in two files
+    assert len(sums) == len(set(sums)) == 3 + 1 + 4 + 2 + 1                  # uv for each system, llama.cpp for each, MedGemma 2 in two files, pretrained lesion localizer
     versions = re.findall(r'uv/releases/download/([\d.]+)/', sh + ps1)
     assert len(versions) == 2 and len(set(versions)) == 1                    # one uv everywhere
     assert '--python %s ' % I.PYTHON in sh and '--python %s ' % I.PYTHON in ps1
-    assert all(re.fullmatch('[0-9a-f]{40}', r) for r in [I.REVISION]) and re.fullmatch(r'b\d+', I.BUILD)
+    assert all(re.fullmatch('[0-9a-f]{40}', r) for r in [I.REVISION, I.LESIONS_REV]) and re.fullmatch(r'b\d+', I.BUILD)
     pins = [line for line in (ROOT / 'laptop.txt').read_text(encoding='utf-8').splitlines() if line and not line.startswith('#')]
     assert all(re.match(r'[a-z0-9-]+==[\w.]+( ; .*)?$', line) for line in pins) and {'torch', 'numpy', 'timm', 'pillow'} <= {p.split('==')[0] for p in pins}
 
@@ -429,6 +429,7 @@ def laptop(tmp_path, monkeypatch):
             return gives
         return do
     for name, gives in (('get_package', home / 'venv' / 'bin' / 'python'), ('make_practice', home / 'practice' / 'tool.yaml'), ('get_eye', home / 'eye' / 'tool.yaml'),
+                        ('get_lesion_model', home / 'eye' / I.LESIONS_MODEL[0]),
                         ('get_engine', home / 'llama' / I.BUILD / 'llama-server'), ('get_model', dict(model='m', eyes='e')), ('make_icon', ('the icon', 'there')), ('check_laptop', None)):
         monkeypatch.setattr(I, name, part(name, gives))
     monkeypatch.setattr(I, 'default_home', lambda: home)

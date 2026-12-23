@@ -132,7 +132,7 @@ def test_the_bayesian_card_draws_the_weights_its_file_describes(folder):
     # as above, but the four last weights have a standard deviation of 0.5: pass s adds 0.5 x (the four numbers that the seed s
     # draws last, after those of all other weights) to the logits. The card asks for 10 passes with the seeds 0 to 9
     network = weights(folder / 'lesions.pt', [math.log(10) + v for v in (2, -2, 0.5, -0.5)], spread=0.5)
-    tool = tool_from_card(folder / 'lesions.yaml')
+    tool = tool_from_card(folder / 'lesions_bayesian.yaml')
     sys.modules['lesions'].SIDE = 64
     drawn = []
     for s in range(10):
@@ -176,7 +176,35 @@ def test_a_checkpoint_that_describes_half_its_weights_is_refused(folder):
     del state['conv1.weight_precision']
     torch.save(state, folder / 'lesions.pt')
     with pytest.raises(ValueError, match='the precision of some weights and not of others'):
-        tool_from_card(folder / 'lesions.yaml')
+        tool_from_card(folder / 'lesions_bayesian.yaml')
+
+
+def test_the_pretrained_binary_card_collapses_background_and_respects_triage_first(folder):
+    from safetensors.torch import save_file
+    pytest.importorskip('timm')
+    # Build tiny synthetic weights with exact PretrainedBinaryLesionNet parameter names: background bias = -2, lesion classes = 0 -> p_lesion > 0.5
+    net = L.PretrainedBinaryLesionNet()
+    state = {'model.' + k: torch.zeros_like(v) for k, v in net.state_dict().items()}
+    state['model.segmentation_head.0.bias'] = torch.tensor([-2.0, 0.0, 0.0, 0.0, 0.0])
+    save_file(state, str(folder / 'fundus_lesions_pretrained.safetensors'))
+    marker = tool_from_card(folder / 'lesions.yaml')
+    sys.modules['lesions'].SIDE = 64
+    assert isinstance(marker, SegmentationTool) and marker.kinds == ['suspicious lesion'] and marker.cut == 0.5 and marker.smallest == 16
+    read = marker.read({'id': '1', 'image': photograph()})
+    assert len(read['marks']) == 1 and read['marks'][0]['kind'] == 'suspicious lesion' and read['marks'][0]['probability'] > 0.9
+
+    # MedRAX triage-first: clearly normal (absent) eye skips the lesion localizer completely
+    classifier = brightness_tool(name='classify_diabetic_retinopathy', finding='diabetic retinopathy, moderate or worse', limits=(0.5, 0.71), modality='colour fundus photograph')
+    normal = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(photograph(), case_id='normal')
+    assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'submit_decision']
+    assert 'marks' not in normal and 'pictures' not in normal and normal['action'] == 'report' and normal['findings_present'] == []
+
+    # MedRAX triage-first: positive or uncertain eye invokes the binary lesion localizer to guide MedGemma
+    bright = Image.fromarray(np.full((900, 1200, 3), 240, dtype=np.uint8))
+    flagged = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(bright, case_id='flagged')
+    assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['mark_retinal_lesions', 'classify_diabetic_retinopathy', 'submit_decision']
+    assert len(flagged['marks']['mark_retinal_lesions']) == 1 and flagged['pictures']['mark_retinal_lesions'] is not None
+    assert flagged['action'] == 'report' and flagged['findings_present'] == ['diabetic retinopathy, moderate or worse']
 
 
 def test_the_marks_come_before_the_classifier(folder):

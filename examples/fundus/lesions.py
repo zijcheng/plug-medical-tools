@@ -110,6 +110,74 @@ def load(checkpoint, pos_weight=10.0, kinds=4):
     return {'model': network, 'prepare': prepare, 'offset': math.log(pos_weight)}
 
 
+# ------------------------------------------------------------------------------------- pretrained binary localizer (MIT)
+PRETRAINED_REPO = 'ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d'
+PRETRAINED_REV = 'a2cfcb594e483d8baa17f24e1152009641cb9847'
+PRETRAINED_FILE = 'model.safetensors'
+
+
+class _ConvBNReLU(nn.Sequential):
+    def __init__(self, in_c, out_c):
+        super().__init__(nn.Conv2d(in_c, out_c, 3, padding=1, bias=False), nn.BatchNorm2d(out_c), nn.ReLU(inplace=True))
+
+
+class _DecoderBlock(nn.Module):
+    def __init__(self, in_c, skip_c, out_c):
+        super().__init__()
+        self.conv1 = _ConvBNReLU(in_c + skip_c, out_c)
+        self.conv2 = _ConvBNReLU(out_c, out_c)
+
+    def forward(self, x, skip=None):
+        x = nn.functional.interpolate(x, scale_factor=2.0, mode='nearest')
+        if skip is not None:
+            x = torch.cat([x, skip], dim=1)
+        return self.conv2(self.conv1(x))
+
+
+class PretrainedBinaryLesionNet(nn.Module):
+    """Pretrained fundus lesion U-Net (SE-ResNeXt50-32x4d, MIT license: ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d,
+    trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 x 1,024). Collapses its 5 softmax outputs
+    [BG, CTW, EX, HE, MA] into one binary 'suspicious lesion' logit map [n, 1, H, W] so sigmoid(out) == 1 - p(background)."""
+
+    def __init__(self):
+        super().__init__()
+        import timm
+        self.encoder = nn.Module()
+        self.encoder.model = timm.create_model('seresnext50_32x4d', features_only=True, pretrained=False)
+        self.decoder = nn.Module()
+        self.decoder.blocks = nn.ModuleList([
+            _DecoderBlock(2048, 1024, 256),
+            _DecoderBlock(256, 512, 128),
+            _DecoderBlock(128, 256, 64),
+            _DecoderBlock(64, 64, 32),
+            _DecoderBlock(32, 0, 16),
+        ])
+        self.segmentation_head = nn.Sequential(nn.Conv2d(16, 5, 3, padding=1))
+
+    def forward(self, x):
+        feats = self.encoder.model(x)
+        h = feats[-1]
+        for blk, skip in zip(self.decoder.blocks, (feats[3], feats[2], feats[1], feats[0], None)):
+            h = blk(h, skip)
+        probs = torch.softmax(self.segmentation_head(h).float(), dim=1)
+        p_lesion = (1.0 - probs[:, :1]).clamp(1e-6, 1.0 - 1e-6)
+        return torch.log(p_lesion / (1.0 - p_lesion))
+
+
+def load_pretrained(checkpoint=None):
+    """Load the public MIT-licensed pretrained binary fundus lesion localizer (ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d).
+    If `checkpoint` is omitted, fetches the pinned safetensors file from Hugging Face Hub."""
+    from safetensors.torch import load_file
+    if not checkpoint:
+        from huggingface_hub import hf_hub_download
+        checkpoint = hf_hub_download(PRETRAINED_REPO, PRETRAINED_FILE, revision=PRETRAINED_REV)
+    state = load_file(str(checkpoint), device='cpu')
+    state = {k[len('model.'):] if k.startswith('model.') else k: v for k, v in state.items()}
+    network = PretrainedBinaryLesionNet()
+    network.load_state_dict(state, strict=True)
+    return {'model': network, 'prepare': prepare}
+
+
 # ------------------------------------------------------------------------------------- the image
 def prepare(image):
     """a photograph (PIL) -> (float tensor [3, 1024, 1024], the part of the photograph it shows: left, top, width, height in

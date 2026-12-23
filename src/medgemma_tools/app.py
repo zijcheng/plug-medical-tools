@@ -251,7 +251,7 @@ def serve(home, owner=None, browser=True, engine=Engine):
         write(home / 'engine.json', dict(address=medgemma.address, pid=medgemma.process.pid, app=os.getpid()))
         tools, brought = tools_of(settings['tool'])
         tool, marker = tools[-1], tools[0] if len(tools) > 1 else None          # the marker first: MedGemma asks it first, and is shown its marks
-        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), tools, require_validated=True, second_try=True, report=True)
+        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), tools, require_validated=True, second_try=True, report=True, triage_first=True)
         read_one = agent.run
 
         def run(*case, **how):
