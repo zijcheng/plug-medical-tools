@@ -177,6 +177,14 @@ def test_the_page_starts_when_the_model_is_there_and_both_end_together(online):
     assert (answer, end) == ('{"status":"ok"}', 'model stopped')             # not while it was loading; and it does not stay behind
 
 
+def test_the_network_that_marks_lesions_is_asked_too_where_its_weights_are(online, tmp_path):
+    start, _ = online
+    (tmp_path / 'lesions.pt').touch()                                        # in the folder of the weights (FUNDUS_DR)
+    status, problem, lines = start()
+    assert status == 0, problem
+    assert lines[1].startswith('page phone --tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml --require-validated --second-try --online ')
+
+
 def staying(online, **other):
     """the script with a page that stays, at the moment both are up -> (the script, the address of the model)"""
     start, log = online

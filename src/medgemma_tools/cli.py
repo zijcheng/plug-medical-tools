@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 
 from . import evaluate as E
-from .agent import Agent, as_image
+from .agent import Agent, as_image, without_pixels
 from .calibration import named
 from .cards import known_path, limits_path, tool_from_card
 from .display import result_text
@@ -109,16 +109,21 @@ def make_agent(a, report=False):
 def run(a):
     result = make_agent(a).run(a.image, case_id=a.case_id)
     if a.json:
-        for m in result['messages']:
-            if isinstance(m['content'], list):
-                m['content'] = [c if c['type'] == 'text' else {'type': 'image'} for c in m['content']]
-        print(json.dumps(result, indent=1))
+        print(json.dumps(without_pixels(result), indent=1))     # the marks are in it, their picture is not
         return
     print(result_text(result))
 
 
+def a_classifier(tool, command):
+    """these commands are for classifiers: a tool that marks lesions has neither labels nor known images, and its limits are set on drawn lesions"""
+    if getattr(tool, 'first', False):
+        raise SystemExit('%s marks lesions: `%s` is for a classifier. The limits of its marks are set from Python, on validation images with the lesions '
+                         'drawn in: SegmentationTool.worst for every image, then calibrate and save_limits (segment.py).' % (tool.name, command))
+
+
 def calibrate(a):
     tool = tool_from_card(a.card, load_limits=False)             # limits of an earlier version of the network would be refused, and are about to be replaced
+    a_classifier(tool, 'calibrate')
     card = tool.card
     if a.data:
         with np.load(a.data) as z:                               # closed again at once: an open file cannot be replaced on Windows
@@ -156,6 +161,7 @@ def calibrate(a):
 
 def known(a):
     tool = tool_from_card(a.card, load_limits=False)             # known images of an earlier version of the network would be refused, and are about to be replaced
+    a_classifier(tool, 'known')
     refused = tool.card.get('refused', REFUSED) if a.refused is None else a.refused
     try:
         made = tool.learn_known(counted(images_in(a.images) if a.images else read_cases(a.cases)), refused)
@@ -207,6 +213,7 @@ def offline(a):
         if not a.cases:
             raise SystemExit('offline: --cases, the validation cases the limits of the app are set on')
         tool = tool_from_card(a.card, load_limits=False)         # the app's limits are set anew, on what the phone runs
+        a_classifier(tool, 'offline')
         card = tool.card
         if not card.get('offline'):
             raise SystemExit('%s: add `offline:` with the preprocessing as the phone can do it, e.g.\n  offline:\n    size: 224\n    colour: rgb\n'
@@ -278,7 +285,8 @@ def main(argv=None):
         p.add_argument('--require-validated', action='store_true', help='refer every case whose tools have no validated limits')
         p.add_argument('--report', action=argparse.BooleanOptionalAction, help='the model first looks at the image itself, and writes a report at the end from what it '
                                                                                'saw and what the tools measured (default: only for `phone`)')
-        p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case')
+        p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case; '
+                                                                     'with a report, also ask once for the list of lesions that its look ended without')
 
     p = sub.add_parser('run', help='one case through the agent')
     agent_options(p)

@@ -73,8 +73,10 @@ PyTorch is there already. Another package it needs is added with
 `& "$env:LOCALAPPDATA\medgemma-tools\uv.exe" pip install --python "$env:LOCALAPPDATA\medgemma-tools\venv" NAME`.
 
 **The eye classifier** of [`examples/fundus`](examples/fundus). It looks at photographs of the retina for one disease, diabetic
-retinopathy, moderate or worse, and is for non-commercial use only. Its weights are not public. Whoever may read them names the
-place on Hugging Face where they are, or a folder, and is asked to sign in (on a Mac it needs macOS 15):
+retinopathy, moderate or worse, and is for non-commercial use only. With it comes a network that
+[marks where the lesions are](examples/fundus#where-the-lesions-are), where its weights lie beside the classifier's: MedGemma is
+then shown the photograph with these marks before the classifier gives its number. The weights are not public. Whoever may read
+them names the place on Hugging Face where they are, or a folder, and is asked to sign in (on a Mac it needs macOS 15):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.sh | sh -s -- --eye OWNER/NAME
@@ -118,6 +120,11 @@ A fixed rule has the last word. A result goes out only when the whole interval l
 validation cases, and when MedGemma agrees. Otherwise a doctor reads the image. MedGemma can send an image to a doctor, never keep
 it from one. On a Mac with an M3 chip a practice picture takes about two minutes, on a PC with four processors and no graphics
 card six to seven. An older laptop, or an image with more to describe, takes longer.
+
+**With a network that marks lesions** the case begins one step earlier. MedGemma asks that network first. It draws a line round
+every place where it finds a lesion, and says how certain it is of each. MedGemma then looks at the image with these lines in it,
+at the marked places and at the rest, still before the classifier has given a number. The marks show where to look and decide
+nothing: [a tool that marks where to look](#a-tool-that-marks-where-to-look).
 
 ## Other ways to use it
 
@@ -250,7 +257,8 @@ medgemma-tools phone --tool tool.yaml --llm server --url http://127.0.0.1:8080/v
 - **The compressed model is not the full one.** In its makers' test it chose another next word in 7 of 100 places. Here it
   now and then put a finding into both lists of its decision, "present" and "absent", which is no decision and refers the
   case. `--second-try`, for the same three commands, tells the model once what is wrong; the guard has the last word all the
-  same.
+  same. With a report it also asks once for the list of lesions, where the model described the image and ended its turn
+  before the list.
 
 ## Your model as a tool
 
@@ -259,6 +267,7 @@ medgemma-tools phone --tool tool.yaml --llm server --url http://127.0.0.1:8080/v
 | A function | `@medical_tool(name=..., description=..., labels=[...])` above it |
 | A PyTorch network | `ClassifierTool.from_torch(network, name=..., description=..., labels=[...], preprocess=..., version='stage 3')` |
 | Weights and a loader | A YAML card, then `tool_from_card('tool.yaml')` ([example](examples/card/tool.yaml)) |
+| A network that marks lesions | `SegmentationTool(...)`, or a card with `kinds` ([below](#a-tool-that-marks-where-to-look)) |
 
 A tool returns `[labels]` for one deterministic pass, or `[passes, labels]` for a Bayesian model. From several passes
 it reports a 95 % interval. Four ways to get them from a PyTorch network (`GaussianWeights` is in
@@ -274,6 +283,52 @@ it reports a 95 % interval. Four ways to get them from a PyTorch network (`Gauss
 `labels` names every output of the network; `exclude=['No Finding']` leaves out those that are no findings.
 `input='ecg'` makes a tool read `case['ecg']` instead of the image. Several tools go in one list,
 `Agent(MedGemma(), [chest_tool, ecg_tool])`, and a case then goes out as a whole or not at all.
+
+### A tool that marks where to look
+
+A segmentation network says where lesions are, not whether a disease is there. As a tool it goes first and shows the model where
+to look:
+
+```python
+from medgemma_tools import Agent, MedGemma, SegmentationTool
+
+mark_lesions = SegmentationTool(my_maps, name='mark_lesions', description='Marks the lesions in one photograph of the retina.',
+                                kinds=['haemorrhages', 'hard exudates'],                      # one per map of the network
+                                looks={'haemorrhages': 'dark red blots'})                     # how each looks, for the model
+result = Agent(MedGemma(), [mark_lesions, classify_retinopathy], report=True).run('eye.png')
+```
+
+`my_maps(image)` returns the probability maps of one image: `[kinds, height, width]` for one pass, `[passes, kinds, height, width]`
+for a Bayesian network. `SegmentationPredictor(network, prepare, samples=10)` makes that function from a PyTorch network.
+
+- **A mark** is a patch of pixels that touch, where the mean probability of one kind reaches the cut (0.5). The tool tells its kind,
+  its place in words, its probability and, from several passes, the 95 % interval of the mark as a whole.
+- **The order is fixed.** The model has to call the marking tool before any other. It is then shown the image with a line round
+  every mark, and notes what it sees there and elsewhere. Only then is the classifier asked. An image without a mark gets no
+  second picture, and the model is told that nothing was marked and that this proves nothing.
+- **After the marks, the model reasons before it writes.** A turn in words is otherwise written without reasoning before it.
+  Once the marking tool has answered or refused a call, `OpenAIServer` leaves the reasoning on, as before a call: kept from
+  it, the compressed MedGemma 2 planned inside its answer ("The user wants me to ...") and ended five of six looks at the
+  marks before its list of lesions. With it, five photographs of five came with description, list and report as asked for,
+  in 13 to 16 minutes each on 8 processor cores, where they had taken 15 to 22.
+- **One marking tool at a time.** The model is shown one image with marks, and what it is asked speaks of one. An `Agent` given
+  two marking tools refuses them when it is made.
+- **The marks decide nothing.** Such a tool has no finding and no verdict. What goes out without a doctor is decided by the tools
+  with limits, the model and the guard. The marks reach the decision through what the model notes at the marked places: a lesion
+  it saw clearly there counts like one it found by itself.
+- **Certain or possible.** `tool.calibrate` sets one limit per kind on validation images in which people drew the lesions. A mark is
+  certain (a full line) when the low end of its interval reaches the limit, and possible (a broken line) otherwise. The limit is
+  taken where at most 5 % of the validation images (`false_mark`) can be shown to carry a certain mark of that kind on no drawn
+  lesion of it. That holds kind by kind, and for images like those of the validation: with four kinds, more than 5 % of the
+  images can carry a false certain mark of one kind or another. It promises nothing about the lesions that get no mark. A
+  network that marks overlooks lesions. The limits belong to the level of the intervals they were set on (95 %), and to the cut
+  and the smallest mark of that day: what a card does not name of these two, it takes from its limits file.
+- **Limits and the seed.** Limits set with a seed belong to the networks that seed draws on that kind of device, and are refused
+  elsewhere, as a classifier's are. Limits set without a seed, with new weights for every validation image, hold on average over
+  the draws and are taken with any seed, on every kind of device.
+
+The result holds the marks (`result['marks']`), and `show` and the pages draw the picture. [`examples/fundus`](examples/fundus#where-the-lesions-are)
+has a real one, with a card.
 
 ## Limits and the guard
 
@@ -347,6 +402,10 @@ order of a case is then:
 3. **MedGemma weighs both**, the image still in front of it, and hands in its decision.
 4. **MedGemma writes the report** on the case as it was decided: what it saw, what was measured, what follows from both.
 
+With [a tool that marks where to look](#a-tool-that-marks-where-to-look) the marks come before step 1, and MedGemma's look is
+at the image with the marks in it. The report may quote the numbers of the marks, like those of the classifier, and no others.
+A whole number without a per cent sign is read as a count there, not as a percentage.
+
 The look comes first because a number pulls what a language model sees: with a wrong result in the prompt, an earlier
 MedGemma called 43 % of the eyes without the disease free of it, and 76 % without that result
 ([arXiv 2509.13234](https://arxiv.org/html/2509.13234)). Two rules hold it to its notes. A lesion it saw clearly while every
@@ -391,7 +450,7 @@ have pages of their own ([on a phone](docs/phone.md), [from Claude](docs/claude.
 | [`examples/02_pytorch_bayesian.py`](examples/02_pytorch_bayesian.py) | A PyTorch network with Monte Carlo dropout; limits after further training |
 | [`examples/03_medgemma.py`](examples/03_medgemma.py) | MedGemma 2 itself |
 | [`examples/card/`](examples/card) | A tool described in YAML, for the command line |
-| [`examples/fundus/`](examples/fundus) | A real one: a Bayesian ViT-B/14 for fundus photographs, with the preparation of its images (its weights are not public) |
+| [`examples/fundus/`](examples/fundus) | A real one: a Bayesian ViT-B/14 for fundus photographs and a network that marks the lesions in them, with the preparation of their images (the weights are not public) |
 
 ## Tests
 

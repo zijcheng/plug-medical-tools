@@ -383,6 +383,10 @@ def test_the_name_of_a_run_changes_with_every_word_the_model_is_given(monkeypatc
     assert Agent(MockLLM(), [toy_tool()], second_try=True).version() != same
     monkeypatch.setattr(A, 'NO_CALL', 'Call a tool.')                                    # the reminder after a turn without a call
     assert name() != same
+    for words in ('NO_TOOL', 'OTHER_CASE', 'NO_CASE', 'ANOTHER'):                        # and what a call that cannot be answered is told
+        before = name()
+        monkeypatch.setattr(A, words, 'No.')
+        assert name() != before, words
 
 
 def test_records_hold_no_pixels_and_the_rule_even_where_the_model_asked_nothing():

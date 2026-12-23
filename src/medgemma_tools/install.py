@@ -66,6 +66,7 @@ REST = 2 << 30                                                   # bytes of ever
 ALONE = ('-I', '-X', 'utf8')                                     # Python without what else is on this laptop, and with every letter a folder's name may hold
 HF = 'huggingface_hub==2.8.0'                                    # its program hf signs in and fetches; only for a classifier that is not public
 WEIGHTS = ('weights_s3.pt', 'limits.json', 'tool.known.npz')     # what examples/fundus lacks. Without the last one it answers a picture of anything
+MARKER = ('lesions.pt', 'lesions.limits.json')                   # of its tool that marks lesions (lesions.yaml): taken along where the place of the weights holds them
 STOP = threading.Event()                                         # set when one part has failed or Ctrl-C was pressed: the others end too
 
 
@@ -536,7 +537,8 @@ def sign_in(home, uv):
 
 def get_eye(home, python, where, hf):
     """The classifier of examples/fundus for whoever may have its weights. where: a folder that holds them, a repository on Hugging Face
-    (OWNER/NAME), or None: they were fetched before. Returns its card."""
+    (OWNER/NAME), or None: they were fetched before. Returns its card. The weights of the tool that marks lesions (MARKER) come from the
+    same place, if it holds them; a place without them takes none away."""
     folder, new, note = home / 'eye', home / 'eye.new', home / 'eye.new' / 'from.txt'
     copy_card(home / 'source' / 'examples' / 'fundus', folder)
     if where:                                                    # gathered first: old limits must not vouch for new weights
@@ -547,27 +549,41 @@ def get_eye(home, python, where, hf):
         if hf is not None:
             with suppress(OSError):                              # it is shown the weights that are there, and fetches the 1 GB only if its own are others: then a new file takes this name
                 os.link(folder / WEIGHTS[0], new / WEIGHTS[0])
-            run(hf + ['download', where, '--local-dir', new] + [word for name in WEIGHTS for word in ('--include', name)], 'The weights could not be fetched', env=clean(home))
+            with suppress(OSError):                              # and those of the tool that marks lesions
+                os.link(folder / MARKER[0], new / MARKER[0])
+            run(hf + ['download', where, '--local-dir', new] + [word for name in WEIGHTS + MARKER for word in ('--include', name)], 'The weights could not be fetched', env=clean(home))
             if not (new / '.cache' / 'huggingface' / 'download' / (WEIGHTS[0] + '.metadata')).is_file():
                 (new / WEIGHTS[0]).unlink(missing_ok=True)       # it has no such file there: these are the old weights still, and the limits beside them are of others
-        for name in WEIGHTS if hf is None else ():
+            if not (new / '.cache' / 'huggingface' / 'download' / (MARKER[0] + '.metadata')).is_file():
+                (new / MARKER[0]).unlink(missing_ok=True)        # the same for the marks: these are the ones that were there
+        for name in WEIGHTS + MARKER if hf is None else ():
             if (Path(where) / name).is_file():
                 shutil.copyfile(Path(where) / name, new / name)  # no second name for the same file: they may be trained on where they are
+        if not (new / MARKER[0]).is_file():                      # limits of marks without their weights are of others
+            (new / MARKER[1]).unlink(missing_ok=True)
     lacking = [name for name in WEIGHTS[:2] if not ((new if where else folder) / name).is_file()]
     if lacking:
         raise Stopped('%s holds no %s.' % (where or folder, ' and no '.join(lacking)))
     if where:
-        weights = folder / WEIGHTS[0]
-        if not weights.is_file() or checksum(weights) != checksum(new / WEIGHTS[0]):
+        weights, marks = folder / WEIGHTS[0], folder / MARKER[0]
+        # Both are compared before anything is taken away: reading a file can be stopped (Ctrl-C), and between taking away what
+        # belongs to the old weights and bringing in the new set nothing may stand that can
+        others = not weights.is_file() or checksum(weights) != checksum(new / WEIGHTS[0])
+        other_marks = (new / MARKER[0]).is_file() and not (marks.is_file() and checksum(marks) == checksum(new / MARKER[0]))
+        if others:
             for name in WEIGHTS[1:]:                             # what was made for other weights
                 (folder / name).unlink(missing_ok=True)
-        for name in WEIGHTS:
+        if other_marks:
+            (folder / MARKER[1]).unlink(missing_ok=True)         # of the marks that were there: beside the new ones it would stop every start
+        for name in WEIGHTS + MARKER:
             if (new / name).is_file():
                 rename(new / name, folder / name)
         shutil.rmtree(new, ignore_errors=True)
     run([python, *ALONE, folder / 'limits.py'], 'The limits of the classifier could not be set', env=clean(home, FUNDUS_DR=str(folder)))
     if not (folder / WEIGHTS[2]).is_file():
         say('  Note: %s holds no %s, so the classifier answers a picture of anything. examples/fundus/README.md says how to make it.' % (where or folder, WEIGHTS[2]))
+    if not (folder / MARKER[0]).is_file():
+        say('  Note: %s holds no %s, so the images are read without marks of where lesions are. examples/fundus/README.md says what it is.' % (where or folder, MARKER[0]))
     return folder / 'tool.yaml'
 
 

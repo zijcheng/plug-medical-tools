@@ -5,7 +5,7 @@
     OpenAIServer(url, model)  any server with the OpenAI chat interface (vLLM, llama.cpp, Ollama)
     MockLLM()                 no model at all: calls every tool and decides as the tools say. For trying the pipeline on a CPU.
     ScriptedLLM(answers)      says what it is told to: for tests
-Those that can also write a turn in words alone, without a call and without reasoning before it, have a method for it
+Those that can also write a turn in words alone, without a call, have a method for it
     llm.say(messages)         what a report needs (report.py); a plain function is asked with an empty list of tools
 and those that have a name a reader knows it by have it in `called`.
 
@@ -22,6 +22,7 @@ import urllib.request
 import zlib
 from urllib.parse import urlsplit
 
+from .report import LIST_NOW
 from .tool import UNLIKE
 
 QUOTE = '<|"|>'
@@ -182,7 +183,10 @@ class OpenAIServer:
     not yet with vLLM.
 
     thinking    the chat template's switch for extended reasoning: True, False, or None: as the server was started. It stands at the
-                beginning of the prompt. `say` always switches it off: a turn in words is to be the words that were asked for"""
+                beginning of the prompt. `say` switches it off, for a turn in words is to be the words that were asked for; only
+                after a tool has answered in the conversation it is left as it stands (`say` has the reason)"""
+
+    AFTER_A_TOOL = 'a turn in words after a tool has answered runs as a call does, with the reasoning before it'      # part of Agent.version()
 
     def __init__(self, url, model, max_new_tokens=1024, thinking=None):
         self.address, self.model, self.max_new_tokens, self.thinking = url.rstrip('/'), model, max_new_tokens, thinking
@@ -222,6 +226,13 @@ class OpenAIServer:
         return 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
 
     def say(self, messages):
+        if any(m.get('role') == 'tool' for m in messages):
+            # A tool has answered in this conversation, or refused a call: the one that marks lesions, before the model looks at its marks. Kept from
+            # reasoning there, MedGemma 2 E4B planned inside its answer in every such turn ('The user wants me to ...') and ended five
+            # of six looks before the list of lesions. With the reasoning it has before a call, its words came as they were asked for
+            # in five photographs of five, and sooner (llama.cpp on 8 CPU cores, photographs of IDRiD, 2026-12-23). Where no tool
+            # had answered, its words came clean without reasoning (the same six photographs, twice)
+            return self(messages, None)
         # both: llama.cpp 1.2.0 with MedGemma 2 reasoned on with the first alone. The second is a name of llama.cpp; vLLM does without
         return self(messages, None, max_tokens=SAID, chat_template_kwargs=dict(enable_thinking=False), reasoning_budget_tokens=0)
 
@@ -271,6 +282,17 @@ def follow_the_tools(answers):
     return dict(action='final_diagnosis', findings_present=present, findings_absent=absent, reason='Probabilities: ' + '; '.join(quoted) + '.')
 
 
+SEES = 'This stand-in looks at no image.\nLESION: none'
+
+
+def takes_the_marks(answers):
+    """What a model says it sees that takes every mark it was told of for a lesion: one line each, 'clear' where the tool calls the
+    mark certain. answers: what the marking tools answered. None where they marked nothing."""
+    lines = ['LESION: %s | %s | %s' % (one['kind'], m['place'], 'clear' if m.get('certain') else 'possible')
+             for answer in answers for one in answer.get('marked') or [] for m in one['largest']]
+    return 'This stand-in looks at no image: it takes over what the tool marked.\n' + '\n'.join(lines) if lines else None
+
+
 class MockLLM:
     """A stand-in for the language model that needs no GPU and no download: it calls every tool, then hands in the
     decision `decide` makes of the tools' answers (default: follow_the_tools). It writes its turns in MedGemma's own
@@ -278,10 +300,11 @@ class MockLLM:
 
         MockLLM()                                     an obedient model
         MockLLM(decide=lambda answers: {...})         any other: e.g. one that reports everything as absent, to watch the guard
-        MockLLM(sees='LESION: scar | centre | clear') what it says it saw in the image, for an agent that writes reports"""
+        MockLLM(sees='LESION: scar | centre | clear') what it says it saw in the image, for an agent that writes reports
+    Left to itself it says it saw no lesion; after a tool that marks lesions, those the tool told it of (takes_the_marks)."""
     called = 'The stand-in for MedGemma'
 
-    def __init__(self, decide=follow_the_tools, sees='This stand-in looks at no image.\nLESION: none'):
+    def __init__(self, decide=follow_the_tools, sees=None):
         self.decide, self.sees = decide, sees
 
     def describe(self):
@@ -304,9 +327,15 @@ class MockLLM:
         return parse_output(raw + '<|tool_response>')
 
     def say(self, messages):
-        """what it `sees`, and at the end a report in the form that is asked for, which leaves the words to the program"""
-        first = not any(m['role'] == 'assistant' for m in messages)
-        return parse_output(self.sees if first else 'FINDINGS:\nMEASURED:\nASSESSMENT:')
+        """what it `sees`; where it is asked for the list that this left out, that it saw no lesion; and at the end a report in the
+        form that is asked for, which leaves the words to the program"""
+        asked = messages[-1]['content'] if messages and isinstance(messages[-1]['content'], list) else []
+        if any(c['type'] == 'text' and c['text'].startswith(LIST_NOW.split('\n')[0]) for c in asked):
+            return parse_output('LESION: none')
+        first = not any(m['role'] == 'assistant' and not m.get('tool_calls') for m in messages)        # a turn that called a marking tool is no turn in words
+        marked = [json.loads(m['content']) for m in messages if m['role'] == 'tool' and 'error' not in json.loads(m['content'])]
+        sees = self.sees if self.sees is not None else takes_the_marks(marked) or SEES
+        return parse_output(sees if first else 'FINDINGS:\nMEASURED:\nASSESSMENT:')
 
 
 class ScriptedLLM:

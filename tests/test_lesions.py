@@ -1,0 +1,194 @@
+"""The example of a tool that marks lesions in fundus photographs (examples/fundus/lesions.py and its two cards). The weights are
+not public, so weights that give a known map stand in for the trained ones, and a made-up photograph for a real one: a disc of
+one colour on black, whose centre and radius are known.
+"""
+import importlib.util
+import math
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from helpers import brightness_tool
+from medgemma_tools import Agent, MockLLM, tool_from_card
+from medgemma_tools.cards import load_card
+from medgemma_tools.segment import SegmentationTool
+
+cv2 = pytest.importorskip('cv2')
+torch = pytest.importorskip('torch')
+
+EXAMPLE = Path(__file__).resolve().parent.parent / 'examples' / 'fundus'
+COLOUR = (180, 90, 40)
+KINDS = ['microaneurysms', 'haemorrhages', 'hard exudates', 'cotton-wool spots']
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location('lesions_example_' + name, EXAMPLE / (name + '.py'))
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+
+
+L, C = module('lesions'), module('fundus_crop')
+
+
+def photograph(height=900, width=1200, row=430, column=640, radius=400):
+    rows, columns = np.ogrid[:height, :width]
+    disc = (rows - row) ** 2 + (columns - column) ** 2 <= radius ** 2
+    return Image.fromarray(np.where(disc[:, :, None], np.uint8(COLOUR), np.uint8(0)))
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    """the example in a folder of its own, where the weights are looked for too; the network reads 64 pixels a side there, not 1,024"""
+    shutil.copytree(EXAMPLE, tmp_path / 'fundus', ignore=shutil.ignore_patterns('__pycache__', '*.npz', '*.limits.json'))
+    monkeypatch.setenv('FUNDUS_DR', str(tmp_path / 'fundus'))
+    monkeypatch.syspath_prepend(str(tmp_path / 'fundus'))
+    for name in ('lesions', 'fundus_crop'):                                  # each test imports the copy in its own folder
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    return tmp_path / 'fundus'
+
+
+def weights(path, logits, spread=None):
+    """A checkpoint whose network answers every pixel with the same logits: all its weights are 0 but the four last ones, which are
+    added to every pixel of the four maps. spread: the standard deviation of those four (a Bayesian checkpoint: every other weight
+    is given one of a millionth of a millionth)."""
+    network = L.LesionNet()
+    state = network.state_dict()
+    for name, _ in network.named_parameters():
+        state[name] = torch.zeros_like(state[name])
+        if spread is not None:
+            state[name + '_precision'] = torch.full_like(state[name], 1e24)
+    state['head.bias'] = torch.tensor(logits, dtype=torch.float32)
+    if spread is not None:
+        state['head.bias_precision'] = torch.full((4,), 1 / spread ** 2)
+    torch.save(state, path)
+    return network
+
+
+# ------------------------------------------------------------------ the network
+def test_the_network_has_the_weights_counted_on_paper():
+    # The encoder is a ResNet-34 without its last layer: 21,797,672 - (512 x 1,000 + 1,000) = 21,284,672. A step up has two 3 x 3
+    # convolutions without bias, each followed by a scale and a shift per map:
+    #   768 -> 256: 9 x 768 x 256 + 512 + 9 x 256 x 256 + 512 = 2,360,320      384 -> 128: 590,336      192 -> 64: 147,712
+    #   128 -> 32: 46,208      32 -> 16: 6,976      and the last layer, 16 -> 4 maps with bias: 9 x 16 x 4 + 4 = 580
+    network = L.LesionNet()
+    assert sum(p.numel() for p in network.parameters()) == 21284672 + 2360320 + 590336 + 147712 + 46208 + 6976 + 580 == 24436804
+    assert sum(p.numel() for name, p in network.named_parameters() if name.startswith(('up.', 'head.'))) == 3152132
+    with torch.no_grad():
+        assert network.eval()(torch.zeros(1, 3, 64, 96)).shape == (1, 4, 64, 96)
+
+
+def test_the_crop_as_numbers_is_the_crop():
+    pixels = np.asarray(photograph())
+    where = C.place(pixels)
+    assert np.array_equal(C.cut(pixels, where), C.field(pixels))
+    # the disc: centre at row 430, column 640, radius 400, found to 3 pixels; the square around it lies inside the photograph
+    assert abs(where['side'] - 800) <= 6 and abs(where['top'] - 30) <= 5 and abs(where['left'] - 240) <= 5 and (where['pad_top'], where['pad_left']) == (0, 0)
+    mask = np.zeros(pixels.shape[:2], np.uint8)
+    mask[430, 640], mask[5, 5] = 1, 1                                         # the centre of the field, and a place outside it
+    assert C.cut(mask, where).sum() == 1 and C.cut(mask, where)[430 - where['top'], 640 - where['left']] == 1
+    cut_off = np.asarray(photograph(600, 1000, 300, 500, 400))                # a field cut off above and below: the square reaches beyond the photograph
+    where = C.place(cut_off)
+    assert np.array_equal(C.cut(cut_off, where), C.field(cut_off)) and where['height'] == 600 and abs(where['pad_top'] - 100) <= 3
+
+
+def test_a_photograph_is_prepared_as_in_the_training(monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+    x, box = L.prepare(photograph())
+    left, top, width, height = box
+    assert x.shape == (3, 1024, 1024) and x.dtype == torch.float32 and width == height and abs(width - 800) <= 6 and abs(left - 240) <= 5 and abs(top - 30) <= 5
+    # the middle of the field has the disc's colour, a corner of the square is black: (value / 255 - mean) / std
+    inside, outside = [(c / 255 - m) / s for c, m, s in zip(COLOUR, L.MEAN, L.STD)], [-m / s for m, s in zip(L.MEAN, L.STD)]
+    assert np.allclose(x[:, 512, 512], inside, atol=1e-5) and np.allclose(x[:, 2, 2], outside, atol=1e-5)
+    with pytest.raises(ValueError, match='16 bits'):
+        L.prepare(Image.fromarray(np.zeros((64, 64), np.uint16)))
+
+
+# ------------------------------------------------------------------ through the cards
+def test_the_deterministic_card_marks_where_the_network_says_so(folder):
+    # Every pixel gets the logits log 10 + (2, -2, 0.5, -0.5). The 10 is the weight of a lesion pixel in training, which the card
+    # names and the tool takes out again: the probabilities are those of 2, -2, 0.5 and -0.5, which are 0.881, 0.119, 0.622 and 0.378
+    weights(folder / 'lesions_deterministic.pt', [math.log(10) + v for v in (2, -2, 0.5, -0.5)])
+    tool = tool_from_card(folder / 'lesions_deterministic.yaml')
+    sys.modules['lesions'].SIDE = 64
+    assert isinstance(tool, SegmentationTool) and tool.kinds == KINDS and tool.first and (tool.cut, tool.smallest, tool.told, tool.limits) == (0.5, 1, 3, None)
+    assert tool.modality == load_card(folder / 'tool.yaml')['modality']      # the classifier's: together they read one kind of image
+    read = tool.read({'id': '1', 'image': photograph()})
+    # so the first and the third kind are marked, each as one mark that is the whole square of the field: 800 x 800 of 1,200 x 900
+    # pixels, its middle at the middle of the disc
+    assert [(m['kind'], m['place'], m['probability'], m['interval'], m['certain']) for m in read['marks']] == [
+        ('microaneurysms', 'centre', 0.881, None, None), ('hard exudates', 'centre', 0.622, None, None)]
+    for m in read['marks']:
+        assert abs(m['x'] - 640 / 1200) < 0.01 and abs(m['y'] - 430 / 900) < 0.01 and abs(m['area'] - 800 * 800 / (1200 * 900)) < 0.012
+    assert read['answer']['nothing_marked'] == ['haemorrhages', 'cotton-wool spots'] and read['answer']['network'].startswith('deterministic')
+    assert read['picture'].size == (1024, 768)
+
+
+def test_the_bayesian_card_draws_the_weights_its_file_describes(folder):
+    # as above, but the four last weights have a standard deviation of 0.5: pass s adds 0.5 x (the four numbers that the seed s
+    # draws last, after those of all other weights) to the logits. The card asks for 10 passes with the seeds 0 to 9
+    network = weights(folder / 'lesions.pt', [math.log(10) + v for v in (2, -2, 0.5, -0.5)], spread=0.5)
+    tool = tool_from_card(folder / 'lesions.yaml')
+    sys.modules['lesions'].SIDE = 64
+    drawn = []
+    for s in range(10):
+        torch.manual_seed(s)
+        for p in network.parameters():
+            last = torch.randn_like(p)
+        drawn.append(last.numpy())
+    p = 1 / (1 + np.exp(-(np.array([2, -2, 0.5, -0.5]) + 0.5 * np.array(drawn))))          # [passes, kinds]
+    assert (p.mean(0) >= 0.5).tolist() == [True, False, True, False]         # else the comment above is wrong, not the tool
+    marks = tool.read({'id': '1', 'image': photograph()})['marks']
+    assert [m['kind'] for m in marks] == ['microaneurysms', 'hard exudates']
+    for m, k in zip(marks, (0, 2)):
+        low, high = np.quantile(p[:, k], [0.025, 0.975])
+        assert high - low > 0.05                                             # the draws are seen in the answer
+        assert abs(m['probability'] - p[:, k].mean()) < 0.0006 and abs(m['interval'][0] - low) < 0.0006 and abs(m['interval'][1] - high) < 0.0006
+    assert marks == tool.read({'id': '1', 'image': photograph()})['marks']   # the same 10 networks for every photograph
+    assert tool.version == dict(samples=10, checkpoint=tool.version['checkpoint']) and len(tool.version['checkpoint']) == 16
+    assert tool.draws == dict(seed=0, device=tool.predict.device.type)           # limits set with this seed are of these 10 networks, on this kind of device
+
+
+def test_limits_that_came_with_the_weights_are_used_and_those_of_other_weights_refused(folder):
+    weights(folder / 'lesions_deterministic.pt', [math.log(10) + v for v in (2, -2, 0.5, -0.5)])
+    tool = tool_from_card(folder / 'lesions_deterministic.yaml')
+    sys.modules['lesions'].SIDE = 64
+    # 100 validation photographs without a wrong mark, but for one of hard exudates at 0.7 in each: certain only above it
+    worst = np.full((100, 4), -np.inf)
+    worst[:, 2] = 0.7
+    tool.calibrate(worst, false_mark=0.05, passes=1)
+    tool.save_limits(folder / 'lesions_deterministic.limits.json')
+    again = tool_from_card(folder / 'lesions_deterministic.yaml')
+    assert again.limits['kinds'] == dict(zip(KINDS, (0.001, 0.001, 0.701, 0.001))) and again.validated
+    assert [(m['kind'], m['certain']) for m in again.read({'id': '1', 'image': photograph()})['marks']] == [('microaneurysms', True), ('hard exudates', False)]
+    weights(folder / 'lesions_deterministic.pt', [math.log(10) + v for v in (2, -2, 0.5, 3)])      # trained on: other weights under the same name
+    with pytest.raises(ValueError, match='another network or for other marks'):
+        tool_from_card(folder / 'lesions_deterministic.yaml')
+
+
+def test_a_checkpoint_that_describes_half_its_weights_is_refused(folder):
+    weights(folder / 'lesions.pt', [0.0, 0.0, 0.0, 0.0], spread=0.5)
+    state = torch.load(folder / 'lesions.pt', weights_only=True)
+    del state['conv1.weight_precision']
+    torch.save(state, folder / 'lesions.pt')
+    with pytest.raises(ValueError, match='the precision of some weights and not of others'):
+        tool_from_card(folder / 'lesions.yaml')
+
+
+def test_the_marks_come_before_the_classifier(folder):
+    weights(folder / 'lesions_deterministic.pt', [math.log(10) + v for v in (2, -2, 0.5, -0.5)])
+    marker = tool_from_card(folder / 'lesions_deterministic.yaml')
+    sys.modules['lesions'].SIDE = 64
+    # the classifier of the tests goes by the brightness: this dark photograph (0.2) is absent for it, up to 0.5
+    classifier = brightness_tool(name='classify_diabetic_retinopathy', finding='diabetic retinopathy, moderate or worse', limits=(0.5, 0.71), modality='colour fundus photograph')
+    result = Agent(MockLLM(), [classifier, marker], report=True).run(photograph(), case_id='1')
+    names = [m['name'] for m in result['messages'] if m['role'] == 'tool']
+    assert names == ['mark_retinal_lesions', 'classify_diabetic_retinopathy', 'submit_decision']
+    # the stand-in takes over the marks as possible lesions (the tool has no limits, so none is certain): they speak against no "absent"
+    assert [(s['sign'], s['clear']) for s in result['seen']] == [('microaneurysms', False), ('hard exudates', False)]
+    assert (result['action'], result['findings_present'], result['verdicts']) == ('report', [], {'diabetic retinopathy, moderate or worse': 'absent'})
+    assert result['pictures']['mark_retinal_lesions'].size == (1024, 768)

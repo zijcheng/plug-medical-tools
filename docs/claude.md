@@ -28,8 +28,15 @@ Claude gets three kinds of tool: `new_case`, yours, and `submit_decision`.
 - **The image goes through the button, not the attachment.** An image attached in the chat does not reach a tool:
   Claude hands attachments only to connectors of its directory, not to one you add by its address. From the button it
   goes to your server and no further: Claude is told the numbers, not shown the picture. It is held in memory, never
-  written to a file, and dropped when the case is decided. `--show-image` sends Claude a copy to look at, as the agent
-  shows MedGemma the image; the picture then leaves your machine.
+  written to a file, and dropped when the case is decided. A small copy for the result card stays until the case is
+  forgotten, and with a tool that marks lesions so does the image with the marks drawn in (at most 1,024 pixels a side),
+  for the page of the case. `--show-image` sends Claude a copy to look at, as the agent shows MedGemma the image; the
+  picture then leaves your machine.
+- **A tool that marks lesions is called first.** With [such a tool](../README.md#a-tool-that-marks-where-to-look) among yours, the
+  server answers no other tool of a case before it: Claude is told so, and a call out of turn gets an error that names the tool
+  to call. Claude is told the marks in numbers (kind, place, probability, interval, certain or possible). With `--show-image` it
+  is also sent the image with the marks drawn in; without it Claude is sent no picture. The page of the case shows that
+  picture; the card in the conversation lists the marks without it.
 - **The guard is the agent's.** A case goes out only when Claude's decision and the limits agree. The first decision
   on a case is final, and a tool asked twice gives its first answer again, so asking again changes nothing.
 - **The key in the address is the only lock.** Whoever has the connector's address can run the tools. A new key is

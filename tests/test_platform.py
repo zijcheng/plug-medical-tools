@@ -181,8 +181,8 @@ def test_text_files_are_utf8_whatever_the_systems_own_encoding(tmp_path):
 # ------------------------------------------------------------------ what is installed
 def test_the_package_offers_these_names_and_is_this_version():
     import medgemma_tools
-    assert sorted(medgemma_tools.__all__) == ['Agent', 'ClassifierTool', 'MedGemma', 'MedicalTool', 'MockLLM', 'OpenAIServer', 'medical_tool', 'result_card',
-                                              'result_text', 'show', 'tool_from_card']
+    assert sorted(medgemma_tools.__all__) == ['Agent', 'ClassifierTool', 'MedGemma', 'MedicalTool', 'MockLLM', 'OpenAIServer', 'SegmentationPredictor', 'SegmentationTool',
+                                              'medical_tool', 'result_card', 'result_text', 'show', 'tool_from_card']
     assert all(callable(getattr(medgemma_tools, name)) for name in medgemma_tools.__all__)
     project = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
     assert 'version = "%s"' % medgemma_tools.__version__ in project and 'medgemma-tools = "medgemma_tools.cli:main"' in project      # the command, on every system

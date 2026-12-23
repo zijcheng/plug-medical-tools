@@ -21,10 +21,16 @@ that the rule would have reported, never the other way round. The first decision
 one gets the first one's outcome again, and a tool asked twice gives its first answer again (the passes of a Bayesian
 network are not drawn anew until they suit).
 
+A tool that marks where lesions are (segment.py) is called before the others, as the agent has MedGemma do: another tool asked
+before it answers `call first`. Its marks are numbers like any other answer. Nothing tells this server whether Claude has thought
+about them before it asks the next tool: the order of the calls is all it holds.
+
 Where the image goes. From the user's browser to this server, and no further: Claude is told the numbers, not shown
 the picture. It is held in memory, never written to a file, and dropped when the case is decided (a small copy for the
-result page stays until the case is forgotten, an hour after it began). show_image=True sends Claude a copy with the
-first tool's answer, as the agent shows MedGemma the image; the picture then leaves this machine.
+result page, and the copy on which a tool drew its marks, stay until the case is forgotten, an hour after it began).
+show_image=True sends Claude a copy with the first tool's answer, as the agent shows MedGemma the image, with the marks
+drawn in where that tool marks lesions; the picture then leaves this machine. The page of a case shows the picture with the
+marks to whoever has its address; the card in the conversation lists the marks without a picture.
 
 Who can use it. Whoever has the address of the connector can start cases and run the tools: the key in it is the only
 lock, so keep the address to yourself. Whoever has the address of a case's page can put an image there and read the
@@ -59,12 +65,16 @@ CASE_ID = {'type': 'string', 'description': 'the case, as new_case named it'}
 # by the user through a page, and that has a user to tell the outcome to.
 INSTRUCTIONS = """These tools read medical images with classifiers that say how certain they are. For every case one thing is decided: is the reading certain enough to stand without a doctor having looked at the image?
 1. Call new_case and give the user the address it returns. They put the image there themselves, at the address or with the button the app may show under the call; an image in the conversation does not reach the tools. Go on when they say it is there.
-2. Call every examination tool with the case id.
+2. Call every examination tool with the case id.%s
 3. Call submit_decision once. final_diagnosis: the reading is certain enough to stand as it is, for a disease that is clearly present as well as for one that is clearly absent; put every finding the tools report into exactly one of the two lists. doctor_reads: it is not certain enough. Rest the decision on the tools' output: the probability of each finding and how uncertain it is (the width of the interval where there is one, and the entropy: 0 bits is certain, 1 bit no better than a coin). Where a tool gives the verdict of its validated rule, follow it%s. A missed disease is worse than an unneeded reading: when in doubt, choose doctor_reads. Never invent a number.
 4. submit_decision answers with what goes out. The server has checked your decision against the limits of the tools and has the last word; the first decision on a case is final. Tell the user that outcome as it stands, with the numbers behind it and the address of the result. If the case is referred, say that a doctor must read the image, and call no finding present or absent yourself.
 %s
 Research software. Not a medical device, and not for use in the care of patients."""
 BLIND = ('', 'You are not shown the image, only what the tools measured.')
+# ... with a tool that marks lesions (%s: its name; then what the picture shows, where Claude is sent one)
+MARKS_FIRST = (' Call %s first: it marks the places where it finds lesions, each with a probability.%s A mark shows where to look. It is no diagnosis: '
+               'the tool overlooks lesions and marks things that are none, so no finding is present because of a mark, and none is absent because nothing was marked.')
+MARKS_SHOWN = ' The image comes back with a line round every marked place: look at each of them, and at the rest of the image, before you call the next tool.'
 SEEING = (' unless the image speaks against it', 'The image comes with the first tool\'s answer. Choose doctor_reads also when it is of poor quality, '
           'when it shows something the tools do not cover, or when what you see disagrees with a tool.')
 
@@ -95,11 +105,14 @@ class Desk:
         if other:
             raise ValueError('a case of this server is an image; these tools read another field of the case: %s' % ', '.join(other))
         self.public_url, self.show_image, self.keep, self.max_cases, self.clock = public_url.rstrip('/'), show_image, keep, max_cases, clock
+        self.first = [t.name for t in self.agent.first]                          # the tools that mark lesions: they answer before the others
         self.cases, self.lock = {}, threading.Lock()                             # one call at a time: the tools share one network
 
     # ------------------------------------------------------------------ what Claude is shown
     def instructions(self):
-        return INSTRUCTIONS % (SEEING if self.show_image else BLIND)
+        unless, image = SEEING if self.show_image else BLIND
+        marks = MARKS_FIRST % (' and '.join(self.first), MARKS_SHOWN if self.show_image else '') if self.first else ''
+        return INSTRUCTIONS % (marks, unless, image)
 
     def schemas(self):
         """the tools as Claude is shown them: [{'name', 'description', 'parameters'}]"""
@@ -128,12 +141,14 @@ class Desk:
                 self.forget()
 
     def new_case(self):
-        case = dict(id=secrets.token_hex(10), began=self.clock(), image=None, thumb=None, shown=False, answers={}, verdicts={}, result=None)
+        case = dict(id=secrets.token_hex(10), began=self.clock(), image=None, thumb=None, shown=False, answers={}, verdicts={}, marks={}, pictures={}, result=None)
         self.cases[case['id']] = case
         self.forget()
+        rest = [name for name in self.by_name if name not in self.first]
+        order = '%s first, then %s' % (' and '.join(self.first), ' and '.join(rest)) if self.first and rest else ' and '.join(self.by_name)
         return {'case_id': case['id'], 'page_for_the_image': self.address(case), 'kept_for_minutes': round(self.keep / 60),
                 'next': 'Give the user the address. They put one %s there. When they say it is there, call %s with this case_id, then submit_decision.'
-                        % (', '.join(sorted({t.modality for t in self.agent.tools})), ' and '.join(self.by_name))}
+                        % (', '.join(sorted({t.modality for t in self.agent.tools})), order)}
 
     def put_image(self, case_id, data):
         """The user's upload. Returns a sentence for them; LookupError: no such case; ValueError: no image, or too late for one."""
@@ -166,22 +181,38 @@ class Desk:
             if name == 'submit_decision':
                 if set(case['answers']) != set(self.by_name):
                     return {'error': 'call first: ' + ', '.join(sorted(set(self.by_name) - set(case['answers'])))}, None
-                case['result'] = self.agent.result(case['id'], check_decision(arguments, self.agent.findings), case['answers'], case['verdicts'])
+                case['result'] = self.agent.result(case['id'], check_decision(arguments, self.agent.findings), case['answers'], case['verdicts'],
+                                                   marks=case['marks'] if self.first else None)
                 case['image'] = None                                             # the picture has done its work
                 return self.outcome(case), None
             if case['image'] is None:
                 return {'error': 'case %s has no image yet: the user puts it at %s' % (case['id'], self.address(case))}, None
+            ahead = [first for first in self.first if first not in case['answers']]
+            if ahead and name not in self.first:                                 # the marks come first: they show where to look
+                return {'error': 'call first: ' + ', '.join(ahead)}, None
             show = self.show_image and not case['shown']
-            image = open_image(case['image']) if show or name not in case['answers'] else None
+            image, marked = open_image(case['image']) if show or name not in case['answers'] else None, None
             if name not in case['answers']:                                      # asked again, a tool gives its first answer again
                 try:
-                    answer, verdicts = self.by_name[name].run({'id': case['id'], 'image': image})
+                    answer, verdicts, marked = self.read(name, case, image)
                 except Exception as error:                                       # the network could not read this image
                     return {'error': 'the tool could not read the image: %s' % error}, None
                 case['answers'][name] = answer
                 case['verdicts'].update(verdicts)
             case['shown'] = case['shown'] or show
-            return case['answers'][name], picture(image) if show else None
+            return case['answers'][name], (marked if self.show_image else None) or (picture(image) if show else None)
+
+    def read(self, name, case, image):
+        """(a tool's answer, its verdicts, None). For a tool that marks lesions: (its answer, no verdicts, a JPEG of the image with its
+        marks drawn in, or None where it marked nothing); the marks and that picture are kept with the case, for the result"""
+        tool = self.by_name[name]
+        if not tool.first:
+            return (*tool.run({'id': case['id'], 'image': image}), None)
+        read = tool.read({'id': case['id'], 'image': image})
+        case['marks'][name] = read['marks']
+        if read['picture'] is not None:
+            case['pictures'][name] = picture(read['picture'])
+        return read['answer'], {}, case['pictures'].get(name)
 
     def where(self):
         """where an image goes, in a sentence for the one who is about to send it"""
@@ -190,7 +221,8 @@ class Desk:
 
     def card(self, case_id):
         """The result card of a decided case for the page in the conversation, without the style the page has already; None if
-        there is none. It travels through Claude's servers: the small copy of the image is on it only where Claude is shown the image anyway."""
+        there is none. It travels through Claude's servers: the small copy of the image is on it only where Claude is shown the image anyway,
+        and the marks of a tool that marks lesions are listed without their picture (the page of the case has it)."""
         with self.lock:
             case = self.cases.get(case_id)
             if case is None or case['result'] is None:
@@ -214,8 +246,9 @@ class Desk:
             case = self.cases.get(case_id)
             if case is None:
                 return page('No such case', notice('No such case', 'A case is kept for %d minutes. Ask Claude for a new one.' % round(self.keep / 60))), False
-            if case['result'] is not None:
-                return page('Case %s' % case['id'], result_card(case['result'], image=case['thumb'])), True
+            if case['result'] is not None:                                       # with the pictures of the marks: this page comes from here, not through Claude
+                pictures = {name: open_image(data) for name, data in case['pictures'].items()}
+                return page('Case %s' % case['id'], result_card(dict(case['result'], pictures=pictures) if pictures else case['result'], image=case['thumb'])), True
             if case['answers']:
                 head, more = ('The image has been examined', 'Claude has the numbers and has not handed in its decision yet. Come back when it has.'), ''
             elif case['image'] is not None:

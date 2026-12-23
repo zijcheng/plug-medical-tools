@@ -7,7 +7,8 @@
     result_text(result)                        the same in plain text
     conversation_card(conversation(result))    how the result came about, step by step: what the model wrote, and what it was answered
 
-Of an agent that writes reports (report.py) the card shows the report first, then what each tool measured.
+Of an agent that writes reports (report.py) the card shows the report first, then what each tool measured. Where a tool marked
+lesions (segment.py) the card shows the image with the marks, and under it what was marked: how many of each kind, and how certain.
 
 The card needs nothing but the standard library: no fonts, scripts or images are loaded from anywhere. It follows the
 system's light or dark appearance (theme='light' or 'dark' fixes one, for a page that does not follow the system), keeps
@@ -74,6 +75,17 @@ STYLE = """
 .mgt-report p { margin-top: 0.125rem; overflow-wrap: anywhere; }
 .mgt-report .mgt-name { margin-top: 0.625rem; font-size: 0.9375rem; line-height: 1.25rem; }
 .mgt-report .mgt-note { margin-top: 0.25rem; }
+.mgt-picture { display: block; width: 100%%; height: auto; margin: 0.5rem 0; border-radius: 10px; border: 1px solid var(--mgt-separator); }
+.mgt-key { display: flex; flex-wrap: wrap; gap: 0 0.5rem; align-items: baseline; margin-top: 0.25rem; }
+.mgt-swatch { flex: none; align-self: center; width: 0.75rem; height: 0.75rem; border-radius: 50%%; border: 1px solid var(--mgt-label2); }
+.mgt-key .mgt-name { font-size: 0.9375rem; line-height: 1.25rem; overflow-wrap: break-word; }
+.mgt-key .mgt-note { margin-left: auto; text-align: right; }
+.mgt-marks .mgt-note { margin-top: 0.375rem; }
+.mgt-marks table { width: 100%%; margin-top: 0.375rem; border-collapse: collapse; font-size: 0.8125rem; line-height: 1.125rem; }
+.mgt-marks th, .mgt-marks td { padding: 0.125rem 0.5rem 0.125rem 0; text-align: left; font-weight: 400; vertical-align: top; }
+.mgt-marks th { color: var(--mgt-label2); }
+.mgt-marks summary { margin-top: 0.375rem; font-size: 0.8125rem; line-height: 1.125rem; color: var(--mgt-label2); cursor: pointer; }
+.mgt-marks summary:focus-visible { outline: 3px solid var(--mgt-accent); outline-offset: 2px; }
 @media (prefers-contrast: more) { .mgt-card { --mgt-label2: var(--mgt-label); --mgt-separator: var(--mgt-label); } }
 """ % {'light': variables('light'), 'dark': variables('dark'), 'font': FONT}
 
@@ -154,10 +166,78 @@ def report_part(result):
     return '<div class="mgt-finding mgt-report"><div class="mgt-status"><span>Report</span></div>%s</div>' % ''.join(out)
 
 
+# ------------------------------------------------------------------------------------- what a tool marked
+SHOWN = 40                                           # marks the card lists one by one, the largest of each kind first
+
+
+def by_kind(marks):
+    """the marks of one tool by kind, in the tool's order: [(kind, its marks)]"""
+    kinds = list(dict.fromkeys(m['kind'] for m in marks))
+    return [(kind, [m for m in marks if m['kind'] == kind]) for kind in kinds]
+
+
+def counted(marks):
+    """'12 marks, 9 certain' of the marks of one kind; without limits nothing says which are certain"""
+    said = '%d mark%s' % (len(marks), '' if len(marks) == 1 else 's')
+    return said if all(m.get('certain') is None for m in marks) else '%s, %d certain' % (said, sum(bool(m.get('certain')) for m in marks))
+
+
+def marked_text(result):
+    """what the marking tools marked, one line per tool; [] where there is none"""
+    return ['%s marked: %s' % (name, '; '.join('%s: %s' % (kind, counted(mine)) for kind, mine in by_kind(marks)) or 'nothing')
+            for name, marks in (result.get('marks') or {}).items()]
+
+
+def picture_data(image, side=880):
+    """the picture with the marks as an address that holds it: twice the width of the card, for a screen that shows two pixels in one"""
+    copy = image.convert('RGB')
+    copy.thumbnail((side, side))
+    buffer = io.BytesIO()
+    copy.save(buffer, 'JPEG', quality=88)
+    return 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+
+
+def marks_part(result):
+    """What the marking tools marked, in HTML; '' where there is none. The picture with the marks, then every kind with the colour of
+    its line and how many marks it has, then (folded) every mark with its place, probability and interval."""
+    e, out = html.escape, []
+    for name, marks in (result.get('marks') or {}).items():
+        answer, picture = (result.get('tool_answers') or {}).get(name) or {}, (result.get('pictures') or {}).get(name)
+        colours = {one['kind']: one.get('colour_in_the_picture') for one in answer.get('marked') or []}     # by name; a mark holds the colour itself
+        bayesian, limits = any(m.get('interval') for m in marks), any(m.get('certain') is not None for m in marks)
+        level = next((k.split('_')[1] for one in answer.get('marked') or [] for m in one.get('largest') or [] for k in m if k.startswith('interval_')), None)
+        said = ['<div class="mgt-row"><div class="mgt-name">Where the segmentation network marked lesions</div><div class="mgt-verdict">%s</div></div>'
+                % e('%d mark%s' % (len(marks), '' if len(marks) == 1 else 's') if marks else 'Nothing marked')]
+        if picture is not None:
+            said.append('<img class="mgt-picture" alt="%s" src="%s">' % (e('The image with a line round every marked place: ' + (
+                '; '.join('%s, %s' % (kind, counted(mine)) for kind, mine in by_kind(marks)) or 'nothing was marked'), quote=True), picture_data(picture)))
+        for kind, mine in by_kind(marks):
+            rgb = mine[0].get('rgb')
+            said.append('<div class="mgt-key">%s<div class="mgt-name">%s</div><div class="mgt-note">%s%s</div></div>' % (
+                '<span class="mgt-swatch" style="background: rgb(%d, %d, %d)"></span>' % tuple(rgb) if rgb else '',
+                e(R.capital(kind)), e(counted(mine)), ' &middot; %s line' % e(colours[kind]) if colours.get(kind) else ''))
+        nothing = answer.get('nothing_marked') or []
+        note = ['Not marked: %s.' % R.listed(nothing)] if nothing and marks else []
+        note += ['A broken line: the network is not certain of that mark.'] if limits and any(m.get('certain') is False for m in marks) else []
+        note += ['A mark shows where to look. It is no diagnosis: the network overlooks lesions and marks things that are none.']
+        note += [] if bayesian or not marks else ['One pass: no interval.']
+        said.append('<div class="mgt-note">%s</div>' % e(' '.join(note)))
+        if marks:
+            rows = ''.join('<tr><td>%s</td><td>%s</td><td>%.3f</td><td>%s</td><td>%s</td></tr>' % (
+                e(m['kind']), e(m['place']), m['probability'], '%.3f to %.3f' % tuple(m['interval']) if m.get('interval') else 'one pass',
+                {True: 'certain', False: 'possible', None: 'no limits'}[m.get('certain')]) for m in marks[:SHOWN])
+            more = '<div class="mgt-note">And %d more.</div>' % (len(marks) - SHOWN) if len(marks) > SHOWN else ''
+            said.append('<details><summary>Every mark</summary><table><tr><th>Lesion</th><th>Place</th><th>Probability</th><th>%s</th><th></th></tr>%s</table>%s</details>'
+                        % (e('%s %% interval' % level if level else 'Interval'), rows, more))
+        out.append('<div class="mgt-finding mgt-marks">%s</div>' % ''.join(said))
+    return ''.join(out)
+
+
 def result_text(result):
     """the card in plain text, for a terminal"""
     lines = ['Case %s: %s' % (result.get('case_id', ''), headline(result)), '  %s' % reason(result)]
     lines += ['  %s: %s' % (heading, result['report'][part]['text']) for part, heading in headings(result)] if result.get('report') else []
+    lines += ['  %s' % line for line in marked_text(result)]
     for f in result['findings']:
         lines.append('  %s: %s. Probability %.3f, %s.' % (f['finding'], WORDS.get(f.get('verdict'), 'No limits'), f['probability'],
                                                       measured(f)[0].lower() + measured(f)[1:]))
@@ -188,15 +268,20 @@ def track(f):
     return '<div class="mgt-track" role="img" aria-label="%s">%s</div>' % (html.escape(said, quote=True), ''.join(parts))
 
 
-def small_copy(image, side=112):
-    """A PIL image for the eye alone, at most `side` pixels a side. One with 16 bits a pixel is shown from its darkest to its
-    brightest point: what a tool reads is the image itself."""
+def for_the_eye(image):
+    """A PIL image as a copy with 8 bits a colour, to be looked at. One with 16 bits a pixel is shown from its darkest to its
+    brightest point (`convert` alone would make it all white): what a tool reads is the image itself."""
     if image.mode[0] in 'IF':
         import numpy as np
         from PIL import Image
         x = np.nan_to_num(np.asarray(image, dtype=np.float64))
         image = Image.fromarray(((x - x.min()) / (np.ptp(x) or 1) * 255).astype(np.uint8))
-    copy = image.convert('RGB')
+    return image.convert('RGB')
+
+
+def small_copy(image, side=112):
+    """A PIL image for the eye alone (for_the_eye), at most `side` pixels a side."""
+    copy = for_the_eye(image)
     copy.thumbnail((side, side))
     return copy
 
@@ -238,7 +323,7 @@ def result_card(result, image=None, title=None, theme='auto'):
     foot.append('<p>Research software. Not a medical device, and not for a diagnosis.</p>')
     label = '%s. %s' % (title or 'Case %s' % result.get('case_id', ''), headline(result))
     return '<style>%s</style><div class="mgt-card" role="group" aria-label="%s"%s>%s%s<div class="mgt-foot">%s</div></div>' % (
-        STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, report_part(result) + ''.join(findings), ''.join(foot))
+        STYLE, e(label, quote=True), '' if theme == 'auto' else ' data-theme="%s"' % theme, head, report_part(result) + marks_part(result) + ''.join(findings), ''.join(foot))
 
 
 
@@ -261,37 +346,54 @@ def conversation(result):
         {'who': 'agent', 'text'}                            what it was asked
         {'who': 'model', 'turn', 'does', 'reasoning', 'text', 'calls': [{'name', 'arguments'}], 'raw'}       one turn of the model
         {'who': 'tool', 'name', 'answer'}                   what a tool answered it
-    'does' says what the turn is for: 'look' (before any tool has spoken), 'ask' (it calls a tool), 'decide', 'report', or 'write'.
+    'does' says what the turn is for: 'look' (before any tool has spoken, or any but those that mark lesions: the step then has
+    'marked': True), 'mark' (it calls a tool that marks lesions), 'ask' (it calls another tool), 'decide', 'report', or 'write'.
     'raw' is the turn word for word, as the model wrote it. 'reasoning' is as it was handed back to the model: empty for
     an agent with hand_back_reasoning=False (it stands in 'raw' all the same).
     The image is not in it: where the model was shown it, the text says so and no more."""
-    steps, raw, turn, asked = [], list(result.get('raw') or []), 0, None
+    steps, raw, turn, asked, marked = [], list(result.get('raw') or []), 0, None, False
+    marking = {m['name'] for m in result['messages'] if m['role'] == 'tool' and 'marked' in json.loads(m['content'])}
     for m in result['messages']:
         if m['role'] == 'assistant':
             turn += 1
             calls = [dict(name=c['function']['name'], arguments=c['function']['arguments']) for c in m.get('tool_calls') or []]
-            does = 'decide' if any(c['name'] == 'submit_decision' for c in calls) else 'ask' if calls else asked or 'write'
+            does = 'decide' if any(c['name'] == 'submit_decision' for c in calls) else 'mark' if any(c['name'] in marking for c in calls) else 'ask' if calls else asked or 'write'
             steps.append(dict(who='model', turn=turn, does=does, reasoning=m.get('reasoning') or '', text=m.get('content') or '', calls=calls,
-                              raw=raw[turn - 1] if turn <= len(raw) else ''))
+                              raw=raw[turn - 1] if turn <= len(raw) else '', **(dict(marked=True) if does == 'look' and marked else {})))
         elif m['role'] == 'tool':
             steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))
         else:
             parts = [m['content']] if isinstance(m['content'], str) else [c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']]
             steps.append(dict(who='instructions' if m['role'] == 'system' else 'agent', text='\n'.join(parts)))
-            asked = 'look' if m['content'] == R.SYSTEM or asked == 'look' and turn == 0 else 'report' if parts[-1].startswith(R.REPORT.split('\n')[0]) else None
+            again = parts[-1].startswith(R.LIST_NOW.split('\n')[0])              # asked for the list its look ended without: the same look goes on
+            marked = marked if again else parts[-1].startswith(R.LOOK_MARKED.split('%')[0])
+            # a request to look is known by its own words: with a marking tool the first request is to call that tool, and a model
+            # that answers it in words has not looked yet
+            asked = ('look' if marked or again or parts[-1].startswith(R.LOOK.split('%')[0]) else 'report' if parts[-1].startswith(R.REPORT.split('\n')[0]) else None)
     return steps
 
 
 DOES = {'look': '%s looks at the image, before it knows any number', 'ask': '%s asks the classifier', 'decide': '%s weighs both and decides',
-        'report': '%s writes the report', 'write': '%s writes'}
+        'report': '%s writes the report', 'write': '%s writes', 'mark': '%s asks the segmentation network where to look',
+        'look at the marks': '%s looks at the marked places, before the classifier has given a number'}
 STAGES = ('%s is looking at the image', 'The classifier is reading the image', '%s is weighing what it saw against the classifier', '%s is writing the report')
+# ... of an agent with a tool that marks lesions
+STAGES_MARKING = ('The segmentation network is marking where lesions may be', '%s is looking at the marked places', 'The classifier is reading the image',
+                  '%s is weighing what it saw against the classifier', '%s is writing the report')
 
 
-def stage(steps, called='The model'):
-    """Where an agent that writes reports is, from what was said so far: 'Step 2 of 4: ...'"""
-    done = {s.get('does') for s in steps} | {'answer' for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision'}
+def stage(steps, called='The model', marking=False):
+    """Where an agent that writes reports is, from what was said so far: 'Step 2 of 4: ...'. marking: one of its tools marks lesions,
+    which is one step more, the first"""
+    marks = {s['name'] for s in steps if s['who'] == 'tool' and isinstance(s['answer'], dict) and 'marked' in s['answer']}
+    done = {s.get('does') for s in steps} | {'answer' for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision' and s['name'] not in marks
+                                             and not (isinstance(s['answer'], dict) and 'error' in s['answer'])}       # "call the other tool first" is no answer
+    if steps and steps[-1]['who'] == 'agent' and steps[-1]['text'].startswith(R.LIST_NOW.split('\n')[0]):
+        done.discard('look')                                                     # asked for the list its look ended without: it is still looking
     n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0
-    return 'Step %d of %d: %s.' % (n + 1, len(STAGES), STAGES[n] % called if '%s' in STAGES[n] else STAGES[n])
+    stages = STAGES_MARKING if marking else STAGES
+    n = n + 1 if marking and (n or marks) else n
+    return 'Step %d of %d: %s.' % (n + 1, len(stages), stages[n] % called if '%s' in stages[n] else stages[n])
 
 
 def as_json(value):
@@ -299,8 +401,11 @@ def as_json(value):
 
 
 def answered(answer):
-    """the numbers of a tool's answer in a line for each finding; '' where it has none"""
+    """the numbers of a tool's answer in a line for each finding, or for each kind of lesion it marked; '' where it has none"""
     lines = []
+    if isinstance(answer, dict) and 'marked' in answer:
+        lines += ['%s: %d mark%s' % (one['kind'], one['marks'], '' if one['marks'] == 1 else 's') + (', %d certain' % one['certain'] if 'certain' in one else '')
+                  for one in answer['marked']] or ['Nothing marked.']
     for f in answer.get('findings') or [] if isinstance(answer, dict) else []:
         interval = next((k for k in f if k.startswith('interval_')), None)
         lines.append('%s: probability %.3f' % (f['finding'], f['probability']) + (', variance %s' % R.number(f['variance']) if 'variance' in f else '')
@@ -330,10 +435,11 @@ def conversation_card(steps, theme='auto', called='The model'):
             continue
         n += 1
         if s['who'] == 'tool':
-            title, said = 'The classifier answers', [words(answered(s['answer']) or as_json(s['answer']), not answered(s['answer']))]
+            title = 'The segmentation network answers' if isinstance(s['answer'], dict) and 'marked' in s['answer'] else 'The classifier answers'
+            said = [words(answered(s['answer']) or as_json(s['answer']), not answered(s['answer']))]
             said += [fold('The answer of %s in full' % s['name'], as_json(s['answer']), True)]
         else:
-            title, said = DOES[s.get('does') or 'write'] % called, []
+            title, said = DOES['look at the marks' if s.get('marked') else s.get('does') or 'write'] % called, []
             said += [words(s['text'], False)] if s['text'] and s.get('does') != 'report' else []         # the report stands above
             said += [words('Certain enough. ' * (a.get('action') == 'final_diagnosis') + 'A doctor should read it. ' * (a.get('action') == 'doctor_reads') + str(a.get('reason', '')), False)
                      for a in [c['arguments'] for c in s['calls'] if c['name'] == 'submit_decision'] if isinstance(a, dict)]

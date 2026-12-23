@@ -19,10 +19,16 @@ about, step by step, down to every turn of the model word for word. `--no-report
 then only calls the tool and decides. From Python: `from medgemma_tools.phone import serve`, then
 `serve(Agent(MedGemma(), [classify_pneumonia], report=True))`.
 
+`--tool` takes several cards. With [a tool that marks lesions](../README.md#a-tool-that-marks-where-to-look) among them, say
+`--tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml`, the page shows under the report the image as that tool
+marked it: a full line round a mark it is certain of, a broken line round one that is possible. Under the picture stands how many
+marks each kind has, and, folded, the marks one by one. The classifier's number comes after it.
+
 - **The image goes from the phone to your machine and no further** (online it takes [another way](#online-from-any-network)).
   It is held in memory, never written to a file, and dropped when it has been read. A small copy for the result card
-  (112 pixels) and what the model wrote stay until the case is forgotten. Within the network it travels without https:
-  use a network you trust.
+  (112 pixels) and what the model wrote stay until the case is forgotten. With a tool that marks lesions, the image with
+  the marks drawn in stays as long (at most 1,024 pixels a side; the page shows it at up to 880). Within the network it
+  travels without https: use a network you trust.
 - **The key in the address is the only lock.** A new one is made at every start; `--key` keeps one. A case and its
   result are forgotten an hour after the image was read; online, an hour after it came.
 - **One image is read at a time**, in the order they came. The page shows what the model has written so far, and the

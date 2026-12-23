@@ -662,6 +662,87 @@ def test_weights_from_hugging_face_are_gathered_beside_the_old_ones(eye, monkeyp
     assert (folder / 'weights_s3.pt').read_text(encoding='utf-8').startswith('new') and not (folder / 'tool.known.npz').exists()
 
 
+def marks_in(folder):
+    return {name: (folder / name).read_text(encoding='utf-8') for name in I.MARKER if (folder / name).is_file()}
+
+
+def test_an_update_that_is_stopped_while_the_marks_are_compared_takes_nothing_away(eye, monkeypatch):
+    home, folder, newer = eye
+    for name in I.WEIGHTS[:2]:
+        (newer / name).write_text('new ' + name, encoding='utf-8')
+    (folder / 'lesions.pt').write_text('marks', encoding='utf-8')
+    (newer / 'lesions.pt').write_text('other marks', encoding='utf-8')
+    whole = I.checksum
+
+    def stopped_at_the_marks(path):
+        if path.name == 'lesions.pt':                                         # Ctrl-C while that file is read
+            raise I.Stopped('stopped')
+        return whole(path)
+    monkeypatch.setattr(I, 'checksum', stopped_at_the_marks)
+    with pytest.raises(I.Stopped, match='stopped'):
+        I.get_eye(home, 'python', str(newer), None)
+    # the classifier that was there is whole: its limits and the images it knows were not taken away before the new set is in
+    assert {name: (folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS} == {name: 'old ' + name for name in I.WEIGHTS} and marks_in(folder) == {'lesions.pt': 'marks'}
+    monkeypatch.setattr(I, 'checksum', whole)
+    I.get_eye(home, 'python', str(newer), None)                              # the same line again goes on from there
+    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt' and not (folder / 'tool.known.npz').exists() and marks_in(folder) == {'lesions.pt': 'other marks'}
+
+
+def test_the_tool_that_marks_lesions_comes_from_the_folder_of_the_weights_if_it_is_there(eye, capsys):
+    home, folder, newer = eye
+    for name in I.WEIGHTS[:2]:
+        (newer / name).write_text('new ' + name, encoding='utf-8')
+    I.get_eye(home, 'python', str(newer), None)
+    assert marks_in(folder) == {} and '%s holds no lesions.pt' % newer in capsys.readouterr().out      # the page of the app will say that it reads without marks
+    (newer / 'lesions.limits.json').write_text('limits of no weights', encoding='utf-8')
+    I.get_eye(home, 'python', str(newer), None)
+    assert marks_in(folder) == {} and 'holds no lesions.pt' in capsys.readouterr().out       # limits alone are of other weights
+    (newer / 'lesions.pt').write_text('marks', encoding='utf-8')
+    (newer / 'lesions.limits.json').write_text('their limits', encoding='utf-8')
+    I.get_eye(home, 'python', str(newer), None)
+    assert marks_in(folder) == {'lesions.pt': 'marks', 'lesions.limits.json': 'their limits'} and 'lesions.pt' not in capsys.readouterr().out
+    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt' and (newer / 'lesions.pt').is_file()
+    (newer / 'lesions.limits.json').unlink()
+    I.get_eye(home, 'python', str(newer), None)
+    assert marks_in(folder) == {'lesions.pt': 'marks', 'lesions.limits.json': 'their limits'}       # the same weights: their limits still hold
+    (newer / 'lesions.pt').write_text('other marks', encoding='utf-8')
+    I.get_eye(home, 'python', str(newer), None)
+    assert marks_in(folder) == {'lesions.pt': 'other marks'}                 # the limits of the old ones would stop every start of the app
+    (folder / 'lesions.limits.json').write_text('made here', encoding='utf-8')
+    (newer / 'lesions.pt').unlink()
+    I.get_eye(home, 'python', str(newer), None)
+    I.get_eye(home, 'python', None, None)                                    # a place without marks, and an update, take none away
+    assert marks_in(folder) == {'lesions.pt': 'other marks', 'lesions.limits.json': 'made here'} and not (home / 'eye.new').exists()
+
+
+def test_the_tool_that_marks_lesions_comes_from_hugging_face_if_it_is_there(eye, monkeypatch):
+    home, folder, _ = eye
+    holds, asked = list(I.WEIGHTS[:2]), []
+
+    def run(command, trouble, **how):
+        if command[0] == 'hf':
+            to = Path(command[command.index('--local-dir') + 1])
+            asked.append((sorted(f for f in os.listdir(to) if f != '.cache'), [command[n + 1] for n, word in enumerate(command) if word == '--include']))
+            for name in holds:
+                download(to, name, 'new ' + name)
+    monkeypatch.setattr(I, 'run', run)
+    (folder / 'lesions.pt').write_text('old marks', encoding='utf-8')
+    (folder / 'lesions.limits.json').write_text('their limits', encoding='utf-8')
+    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
+    # it is asked for the marks too, and shown the ones that are there. It holds none: they stay, with their limits
+    assert asked == [(['from.txt', 'lesions.pt', 'weights_s3.pt'], list(I.WEIGHTS + I.MARKER))]
+    assert marks_in(folder) == {'lesions.pt': 'old marks', 'lesions.limits.json': 'their limits'}
+    holds.append('lesions.limits.json')
+    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
+    assert marks_in(folder) == {'lesions.pt': 'old marks', 'lesions.limits.json': 'their limits'}   # limits of marks it does not hold are of others
+    holds.append('lesions.pt')
+    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
+    assert marks_in(folder) == {'lesions.pt': 'new lesions.pt', 'lesions.limits.json': 'new lesions.limits.json'}
+    holds.remove('lesions.limits.json')
+    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])                          # what it fetches takes the name: here the same weights again
+    assert marks_in(folder) == {'lesions.pt': 'new lesions.pt', 'lesions.limits.json': 'new lesions.limits.json'}
+
+
 def test_the_cards_of_the_app_are_known_whatever_way_leads_to_them(tmp_path):
     home = tmp_path / 'on the larger disk'
     for name in ('eye', 'practice', 'mine'):

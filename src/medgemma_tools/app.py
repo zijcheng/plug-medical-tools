@@ -11,6 +11,10 @@ window the icon opened. The page can end it too.
 
 A classifier can bring pictures to try: the images in a folder `examples` beside its card are offered on the page, under the names
 of their files.
+
+It can also bring a tool that marks WHERE lesions are (segment.py): a card `lesions.yaml` beside its own. MedGemma 2 then asks that
+tool first, is shown the image with the marks, and looks at the marked places before the classifier gives its number. The page
+shows the marked image with the report. Where the weights that card names are not there, the app runs without it and says so.
 """
 import argparse
 import html
@@ -36,6 +40,8 @@ IDLE = 600                                                       # seconds witho
 MODEL = 'medgemma-2-E4B-it'
 BUSY = 'The app is being installed or updated at this moment.'
 NO_LIMITS = 'This classifier has no limits yet, so every image goes to a doctor. Validation cases set them, with: medgemma-tools calibrate'
+MARKS = 'lesions.yaml'                                           # beside the card of a classifier: the card of a tool that marks where lesions are
+NO_MARKS = 'The tool that marks lesions is not installed (its weights are not there), so the image is read without marks.'
 # How llama.cpp runs MedGemma 2: as in the README, which says why
 OPTIONS = ('--image-min-tokens 1120 --image-max-tokens 1120 --reasoning on --reasoning-budget 512 -np 1 -c 12288 -cram 0 --cors-origins localhost').split()
 
@@ -141,6 +147,43 @@ def examples_of(card):
     return [(f.stem, f.read_bytes()) for f in sorted((Path(card).parent / 'examples').glob('*')) if f.suffix.lower() in FILES and not f.name.startswith('.')][:6]
 
 
+def marker_of(card):
+    """(the tool that marks lesions, or None; whether its card is there). A classifier brings it as the card `lesions.yaml` beside its
+    own. Without the weights that card names there is no tool: they come apart from the classifier's."""
+    from .cards import load_card, tool_from_card, within
+    path = Path(card).parent / MARKS
+    if not path.is_file():
+        return None, False
+    marks = load_card(path)
+    if not marks.get('kinds'):
+        raise ValueError('%s is no card of a tool that marks lesions (it names no `kinds`). A card of that name beside a classifier\'s is taken for '
+                         'one: give another card another name.' % path)
+    if marks.get('checkpoint') and not Path(within(marks, marks['checkpoint'])).is_file():
+        return None, True
+    return tool_from_card(marks), True
+
+
+def tools_of(card):
+    """(the tools of the app in the order an agent takes them, whether the card of a marking tool is there): the classifier of
+    `card`, and before it the tool that marks lesions, if the card brings one with its weights. What the app could not start with is
+    refused here, before a card is kept and at every start: a card that itself marks lesions in the place of a classifier's (nothing
+    would decide), a lesions.yaml beside it that is no card of a marking tool, a pair an agent refuses (two tools of one name), and
+    a tool that reads another field of a case than its image (the page of the app gives it nothing else)."""
+    from .agent import Agent
+    from .cards import tool_from_card
+    tool = tool_from_card(card)
+    if getattr(tool, 'first', False):
+        raise ValueError("%s marks lesions, and the app needs the card of a classifier: its findings and limits decide what goes out. A card named %s "
+                         "beside the classifier's is taken in by itself." % (tool.name, MARKS))
+    marker, brought = marker_of(card)
+    tools = [tool] if marker is None else [marker, tool]
+    other = [t.name for t in tools if getattr(t, 'input', 'image') != 'image']
+    if other:
+        raise ValueError('a case of the app is an image; these tools read another field of the case: %s' % ', '.join(other))
+    Agent(None, tools, require_validated=True, second_try=True, report=True)             # no model is asked here: what an agent refuses is said now
+    return tools, brought
+
+
 def pick_examples(card, among=100):
     """For the practice classifier: of its first test cases, the clearest one with a spot, the clearest without, and one it cannot
     decide -> the folder `examples` beside its card. Of those with the same probability, the one with the most contrast: the
@@ -168,12 +211,15 @@ def pick_examples(card, among=100):
         shutil.copy(image, folder / 'examples' / (wanted[verdict][0] + '.png'))
 
 
-def foot_of(home, tool, settings):
-    """the lines at the end of the page: what the card says of itself, an update that went wrong, and which version this is"""
+def foot_of(home, tool, settings, marker=None, lacking=False):
+    """the lines at the end of the page: what the cards say of themselves (the classifier's, and that of a tool that marks lesions;
+    lacking: such a card is there, its weights are not), an update that went wrong, and which version this is"""
     e, version, failed = html.escape, settings.get('version'), home / 'update.txt'
-    lines = [tool.card['notes']] if tool.card.get('notes') else []
+    lines = [one.card['notes'] for one in (tool, marker) if one is not None and one.card.get('notes')]
     if not tool.limits:
         lines.append(NO_LIMITS)
+    if lacking:
+        lines.append(NO_MARKS)
     if failed.is_file():
         lines.append(failed.read_text(encoding='utf-8'))
         failed.unlink()
@@ -187,7 +233,6 @@ def serve(home, owner=None, browser=True, engine=Engine):
     Stopped if MedGemma 2 ends by itself."""
     end_left_behind(home)                                        # first: `end_process` goes by the file that this removes
     from .agent import Agent
-    from .cards import tool_from_card
     from .llm import OpenAIServer
     from .phone import Server, interrupted, server
     settings = read(home / 'settings.json')
@@ -204,8 +249,9 @@ def serve(home, owner=None, browser=True, engine=Engine):
     httpd = None
     try:
         write(home / 'engine.json', dict(address=medgemma.address, pid=medgemma.process.pid, app=os.getpid()))
-        tool = tool_from_card(settings['tool'])
-        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), [tool], require_validated=True, second_try=True, report=True)
+        tools, brought = tools_of(settings['tool'])
+        tool, marker = tools[-1], tools[0] if len(tools) > 1 else None          # the marker first: MedGemma asks it first, and is shown its marks
+        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), tools, require_validated=True, second_try=True, report=True)
         read_one = agent.run
 
         def run(*case, **how):
@@ -218,7 +264,7 @@ def serve(home, owner=None, browser=True, engine=Engine):
         except OSError:                                          # another program has it
             port = 0
         httpd, cases, address = server(agent, '127.0.0.1', port, settings['key'], examples=examples_of(settings['tool']),
-                                       foot=foot_of(home, tool, settings))
+                                       foot=foot_of(home, tool, settings, marker, brought and marker is None))
         cases.way, cases.starting = 'It is read on this laptop and goes nowhere else. Leave the laptop open and plugged in meanwhile. The report is kept for an hour: print it to keep it.', 'MedGemma 2 is starting, which can take a minute. '
 
         def end():
@@ -256,7 +302,9 @@ def serve(home, owner=None, browser=True, engine=Engine):
         threading.Thread(target=read_them, daemon=True).start()
         threading.Thread(target=watch, daemon=True).start()
         write(home / 'running.json', dict(address=address, owner=owner))
-        print('%s runs, with %s. Its page in the browser:\n  %s\nTo end it, press Quit on the page, or Ctrl-C here, or close this window.' % (NAME, tool.name, address), *[] if tool.limits else [NO_LIMITS], sep='\n', flush=True)
+        print('%s runs, with %s. Its page in the browser:\n  %s\nTo end it, press Quit on the page, or Ctrl-C here, or close this window.'
+              % (NAME, tool.name if marker is None else '%s and %s' % (marker.name, tool.name), address), *[] if tool.limits else [NO_LIMITS],
+              *[NO_MARKS] if brought and marker is None else [], sep='\n', flush=True)
         if browser:
             open_browser(address)
         httpd.serve_forever()
@@ -319,7 +367,6 @@ def main(argv=None):
         raise SystemExit(why)
     lock = None
     if a.tool:
-        from .cards import tool_from_card
         card, settings = Path(a.tool).expanduser().absolute(), read(home / 'settings.json')
         if not card.is_file():
             raise SystemExit('There is no card at %s' % card)
@@ -327,9 +374,10 @@ def main(argv=None):
         try:
             environment = of_ours(home, card)
             if environment is None:                              # the icon does not know what is set in this terminal
-                environment = {**kept, **{name: os.environ[name] for name in re.findall(r'\$\{(\w+)\}', card.read_text(encoding='utf-8')) if name in os.environ}}
+                texts = [one.read_text(encoding='utf-8') for one in (card, card.parent / MARKS) if one.is_file()]
+                environment = {**kept, **{name: os.environ[name] for text in texts for name in re.findall(r'\$\{(\w+)\}', text) if name in os.environ}}
             os.environ.update(environment)
-            tool_from_card(card)                                 # before it is kept: one that cannot be used would stop every later start
+            tools_of(card)                                       # before it is kept: one that cannot be used would stop every later start
         except Exception as failed:
             raise SystemExit('%s cannot be used, and nothing has been changed. %s: %s' % (card, type(failed).__name__, failed))
         try:
