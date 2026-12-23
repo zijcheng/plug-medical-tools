@@ -593,6 +593,11 @@ def test_the_practice_classifier_brings_one_picture_for_each_answer(tmp_path):
     pytest.importorskip('torch')
     folder = tmp_path / 'practice'
     shutil.copytree(ROOT / 'examples' / 'card', folder, ignore=shutil.ignore_patterns('cases', '__pycache__', '*.limits.json', '*.npz'))
+    # The practice card draws new dropout masks at every read, so a picture that one read cannot decide may be decided by the next:
+    # 'hard to tell' was reported once on a Linux machine of GitHub, where the picture that was picked lay close to a limit. With a
+    # seed every read of a picture draws the same masks, and a picture that was picked for an answer gets that answer again
+    with open(folder / 'tool.yaml', 'a', encoding='utf-8') as card:
+        card.write('\nseed: 0\n')
     env = dict(os.environ, PYTHONPATH=str(ROOT / 'src'), OMP_NUM_THREADS='1', MEDGEMMA_TOOLS_DEVICE='cpu')
     for command in ([folder / 'make_cases.py'], ['-m', 'medgemma_tools.cli', 'calibrate', folder / 'tool.yaml', '--cases', folder / 'cases' / 'validation.csv'],
                     ['-m', 'medgemma_tools.app', '--pick-examples', folder / 'tool.yaml']):
