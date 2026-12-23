@@ -257,7 +257,8 @@ medgemma-tools phone --tool tool.yaml --llm server --url http://127.0.0.1:8080/v
 - **The compressed model is not the full one.** In its makers' test it chose another next word in 7 of 100 places. Here it
   now and then put a finding into both lists of its decision, "present" and "absent", which is no decision and refers the
   case. `--second-try`, for the same three commands, tells the model once what is wrong; the guard has the last word all the
-  same.
+  same. With a report it also asks once for the list of lesions, where the model described the image and ended its turn
+  before the list.
 
 ## Your model as a tool
 

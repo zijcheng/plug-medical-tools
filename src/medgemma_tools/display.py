@@ -365,10 +365,11 @@ def conversation(result):
         else:
             parts = [m['content']] if isinstance(m['content'], str) else [c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']]
             steps.append(dict(who='instructions' if m['role'] == 'system' else 'agent', text='\n'.join(parts)))
-            marked = parts[-1].startswith(R.LOOK_MARKED.split('%')[0])
+            again = parts[-1].startswith(R.LIST_NOW.split('\n')[0])              # asked for the list its look ended without: the same look goes on
+            marked = marked if again else parts[-1].startswith(R.LOOK_MARKED.split('%')[0])
             # a request to look is known by its own words: with a marking tool the first request is to call that tool, and a model
             # that answers it in words has not looked yet
-            asked = ('look' if marked or parts[-1].startswith(R.LOOK.split('%')[0]) else 'report' if parts[-1].startswith(R.REPORT.split('\n')[0]) else None)
+            asked = ('look' if marked or again or parts[-1].startswith(R.LOOK.split('%')[0]) else 'report' if parts[-1].startswith(R.REPORT.split('\n')[0]) else None)
     return steps
 
 
@@ -387,6 +388,8 @@ def stage(steps, called='The model', marking=False):
     marks = {s['name'] for s in steps if s['who'] == 'tool' and isinstance(s['answer'], dict) and 'marked' in s['answer']}
     done = {s.get('does') for s in steps} | {'answer' for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision' and s['name'] not in marks
                                              and not (isinstance(s['answer'], dict) and 'error' in s['answer'])}       # "call the other tool first" is no answer
+    if steps and steps[-1]['who'] == 'agent' and steps[-1]['text'].startswith(R.LIST_NOW.split('\n')[0]):
+        done.discard('look')                                                     # asked for the list its look ended without: it is still looking
     n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0
     stages = STAGES_MARKING if marking else STAGES
     n = n + 1 if marking and (n or marks) else n

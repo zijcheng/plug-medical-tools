@@ -61,6 +61,9 @@ MARKED = 'The same image with the marks of %s drawn in. A mark shows where to lo
 LOOK_FIRST = 'look at the image with the marks first, then call again'
 
 # ... and about a decision that is not well formed, where it has a second try. What is wrong, never which list is the right one.
+# What a call is told that cannot be answered: it names no tool of the run, or not the case of the run. With the call that can be
+NO_TOOL = 'no tool %s here; the tools are %s'
+OTHER_CASE = 'this is case %s, and the call names %s; call %s again with case_id "%s"'
 AGAIN = 'This is no decision: %s. Put every finding into exactly one of the two lists, findings_present or findings_absent, and call submit_decision again.'
 
 
@@ -167,10 +170,12 @@ class Agent:
     max_turns           turns the model has for its calls and its decision
     hand_back_reasoning False: what the model reasoned before a call is not given back to it with the call
     second_try          True: a decision that is not well formed is handed back once, with what is wrong with it. False: it is
-                        no decision, and the case is referred. The guard has the last word either way
+                        no decision, and the case is referred. The guard has the last word either way. With report=True also:
+                        a look that ended without its list of lesions is asked for the list once
     system              the instructions
     report              True: the model first looks at the image itself, before any tool has spoken, and at the end writes a report
-                        from what it saw and what the tools measured (report.py). Two more turns for every case"""
+                        from what it saw and what the tools measured (report.py). Two more turns for every case, and a third
+                        where second_try asks for the list"""
 
     def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, second_try=False,
                  system=SYSTEM, report=False):
@@ -246,6 +251,16 @@ class Agent:
         if hasattr(self.llm, 'start_case'):
             self.llm.start_case(case['id'])
 
+        def refused(c, names):
+            """what a call is told that cannot be answered, with the call that can: it names no tool of this run, or another case
+            than this run's, or no case that could be read (none given, or arguments that broke off). From 'no such tool or case' a
+            small model did not find out which: it made the same call again until its turns were used up (MedGemma 2 E4B, 2026-12-23,
+            a case it knew as 'grade2-IDRiD_008' and called '2-IDRiD_008')"""
+            if c['name'] not in names:
+                return {'error': NO_TOOL % (c['name'], ', '.join(names))}
+            given = c['arguments'].get('case_id') if isinstance(c['arguments'], dict) else None
+            return {'error': OTHER_CASE % (case['id'], 'no case that could be read' if given in (None, '') else 'another', c['name'], case['id'])}
+
         def mark(tool):
             """a marking tool's answer; its marks and its picture are kept for the result"""
             if tool.name not in answers:
@@ -283,8 +298,7 @@ class Agent:
                 look.append({'role': 'user', 'content': content + [{'type': 'text', 'text': R.MARK_FIRST % dict(case=case['id'], modality=modality, tools=R.listed(wanted))}]})
                 for turn in range(2):                            # the second: after it was told once more
                     for c in turn_of(look, self.llm(look, [t.schema() for t in self.first]), turn, 'look'):
-                        reply = mark(by_name[c['name']]) if c['name'] in wanted and named(c) else {
-                            'error': 'no such tool or case; the case is %s, the tools are %s' % (case['id'], ', '.join(wanted))}
+                        reply = mark(by_name[c['name']]) if c['name'] in wanted and named(c) else refused(c, wanted)
                         look.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                     if on_turn:
                         on_turn(list(look), raw)
@@ -298,6 +312,11 @@ class Agent:
                 elif any(m['role'] == 'user' for m in look):     # the image stands in the conversation already
                     asked = asked[len(content):]
             seen = R.notes(say(asked), self.signs)[1]
+            if seen is None and self.second_try:                 # it described the image, and its turn was over before the list: asked once, for the list alone
+                again = [{'type': 'text', 'text': R.LIST_NOW % R.names_of(self.signs)}]
+                if on_turn:
+                    on_turn(look + [{'role': 'user', 'content': again}], raw)        # whoever shows the case reads that it is still looking
+                seen = R.notes(say(again), self.signs)[1]
             # of the tool that marks: this conversation did not see it answer. It marked nothing, or its picture is shown, or it has
             # marks and no picture (a tool that reads another field of the case than the image the model sees)
             told = [R.NOTHING % name if not marks[name] else R.shown(by_name[name], answers[name]) if name in pictures else R.unshown(by_name[name], answers[name]) for name in marks]
@@ -333,7 +352,7 @@ class Agent:
                         verdicts.update(v)
                     reply = answers[c['name']]
                 else:
-                    reply = {'error': 'no such tool or case; the case is %s, the tools are %s' % (case['id'], ', '.join(list(by_name) + ['submit_decision']))}
+                    reply = refused(c, list(by_name) + ['submit_decision'])
                 messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                 if on_turn:
                     on_turn(look + messages, raw)
@@ -388,6 +407,8 @@ class Agent:
         what = [self.system, DECISION, NO_CALL, self.see_image, self.require_validated, self.max_turns, self.hand_back_reasoning,
                 [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without them the name stays what it was
         what += [R.SYSTEM, R.LOOK, R.REPORT, R.again([]), R.again(None)] if self.report else []
+        what += [R.LIST_NOW] if self.report and self.second_try else []
+        what += [NO_TOOL, OTHER_CASE]
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 

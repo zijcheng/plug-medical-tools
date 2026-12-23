@@ -337,15 +337,35 @@ def test_marks_asked_for_under_the_name_of_another_case_are_not_given():
     script = [call('mark_lesions', case_id='2'), call('mark_lesions', case_id='1'), call('classify_lesion', case_id='1'), decision('report', ['lesion'])]
     result = Agent(ScriptedLLM(list(script)), [marker(), classifier()]).run(photograph(BRIGHT), case_id='1')
     answers = [json.loads(m['content']) for m in result['messages'] if m['role'] == 'tool']
-    assert answers[0] == {'error': 'no such tool or case; the case is 1, the tools are mark_lesions, classify_lesion, submit_decision'} and 'marked' in answers[1]
+    assert answers[0] == {'error': 'this is case 1, and the call names another; call mark_lesions again with case_id "1"'} and 'marked' in answers[1]
     assert roles(result['messages'])[2:6] == [('assistant', None), ('tool', 'mark_lesions'), ('assistant', None), ('tool', 'mark_lesions')]      # no picture after the first
     assert len(images_in(result['messages'])) == 2 and result['action'] == 'report'
     # with a report: it is told once more, and the marks it then asks for by the right name are looked at
     result, llm = with_report([SEES, WRITES], list(script))
     assert [kind for kind, _ in llm.asked] == ['call', 'call', 'say', 'call', 'call', 'say']
     look = llm.asked[2][1]
-    assert json.loads(look[3]['content']) == {'error': 'no such tool or case; the case is 1, the tools are mark_lesions'} and text_of(look[4:5]) == 'Call mark_lesions first.'
+    assert json.loads(look[3]['content']) == {'error': 'this is case 1, and the call names another; call mark_lesions again with case_id "1"'} and text_of(look[4:5]) == 'Call mark_lesions first.'
     assert 'marked' in json.loads(look[6]['content']) and len(images_in(look)) == 2 and len(result['marks']['mark_lesions']) == 2 and result['action'] == 'report'
+
+
+def test_a_call_that_is_not_answered_is_told_whether_the_tool_or_the_case_was_wrong():
+    # 'no such tool or case' left a small model guessing which, and it made the same call until its turns were used up
+    script = [call('read_ecg', case_id='1'), call('classify_lesion', case_id='2'), call('classify_lesion'), call('mark_lesions', case_id='1'), call('classify_lesion', case_id='1'),
+              decision('report', ['lesion'])]
+    result = Agent(ScriptedLLM(list(script)), [marker(), classifier()]).run(photograph(BRIGHT), case_id='1')
+    answers = [json.loads(m['content']) for m in result['messages'] if m['role'] == 'tool']
+    assert answers[0] == {'error': 'no tool read_ecg here; the tools are mark_lesions, classify_lesion, submit_decision'}
+    assert answers[1] == {'error': 'this is case 1, and the call names another; call classify_lesion again with case_id "1"'}
+    assert answers[2] == {'error': 'this is case 1, and the call names no case that could be read; call classify_lesion again with case_id "1"'}      # it named none
+    assert 'marked' in answers[3] and 'probability' in json.dumps(answers[4]) and result['action'] == 'report'
+    # arguments that broke off are read as none: the call may have named this case, and is not told that it named another
+    broken = Agent(ScriptedLLM([{'content': '', 'tool_calls': [{'name': 'mark_lesions', 'arguments': None}]}]), [marker(), classifier()], max_turns=1).run(photograph(BRIGHT), case_id='1')
+    assert 'names no case that could be read; call mark_lesions again' in [m['content'] for m in broken['messages'] if m['role'] == 'tool'][0]
+    # before the look, the tools are those that mark: the classifier is none of them yet
+    result, llm = with_report([SEES, WRITES], [call('classify_lesion', case_id='1')] + script[3:])
+    look = llm.asked[2][1]
+    assert json.loads(look[3]['content']) == {'error': 'no tool classify_lesion here; the tools are mark_lesions'} and text_of(look[4:5]) == 'Call mark_lesions first.'
+    assert 'marked' in json.loads(look[6]['content']) and result['action'] == 'report'
 
 
 def test_one_tool_that_marks_at_a_time():
@@ -502,6 +522,21 @@ def test_the_page_says_which_of_five_steps_is_being_done():
         with_report([SEES, WRITES], [first, call('mark_lesions', case_id='1'), call('classify_lesion', case_id='1'), decision('report', ['lesion'])],
                     on_turn=lambda messages, raw: said.append(stage(conversation(dict(messages=messages, raw=raw)), 'MedGemma', marking=True)[:11]))
         assert said == ['Step %s of 5' % n for n in '12334555'], first
+
+
+def test_a_look_at_the_marks_that_ended_without_its_list_is_asked_for_it_and_stays_a_look_at_the_marks():
+    # with second_try, as the app runs: the page goes back to "looking at the marked places" while the model writes its list
+    calls = [call('mark_lesions', case_id='1'), call('classify_lesion', case_id='1'), decision('report', ['lesion'])]
+    llm, said = Asked(['I see the marked places.\n\nI will now format the response as requested.', SEES, WRITES], calls), []
+    result = Agent(llm, [marker(), classifier(**EYE)], report=True, second_try=True).run(
+        photograph(BRIGHT), case_id='1', on_turn=lambda messages, raw: said.append(stage(conversation(dict(messages=messages, raw=raw)), 'MedGemma', marking=True)[:11]))
+    assert [kind for kind, _ in llm.asked] == ['call', 'say', 'say', 'call', 'call', 'say']
+    again = llm.asked[2][1]
+    assert text_of(again[-1:]).startswith('Your answer has no list of lesions yet.') and len(images_in(again)) == 2         # no image is shown a second time
+    assert [(s['does'], s.get('marked', False)) for s in conversation(result) if s['who'] == 'model'] == [
+        ('mark', False), ('look', True), ('look', True), ('ask', False), ('decide', False), ('report', False)]
+    assert said == ['Step %s of 5' % n for n in '232334555']
+    assert result['seen'] == [dict(sign='haemorrhages', place='above the centre', clear=True)] and result['action'] == 'report'
 
 
 def test_a_model_that_does_not_ask_for_the_marks_looks_without_them_and_is_asked_again_later():

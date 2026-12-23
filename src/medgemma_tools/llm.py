@@ -22,6 +22,7 @@ import urllib.request
 import zlib
 from urllib.parse import urlsplit
 
+from .report import LIST_NOW
 from .tool import UNLIKE
 
 QUOTE = '<|"|>'
@@ -316,7 +317,11 @@ class MockLLM:
         return parse_output(raw + '<|tool_response>')
 
     def say(self, messages):
-        """what it `sees`, and at the end a report in the form that is asked for, which leaves the words to the program"""
+        """what it `sees`; where it is asked for the list that this left out, that it saw no lesion; and at the end a report in the
+        form that is asked for, which leaves the words to the program"""
+        asked = messages[-1]['content'] if messages and isinstance(messages[-1]['content'], list) else []
+        if any(c['type'] == 'text' and c['text'].startswith(LIST_NOW.split('\n')[0]) for c in asked):
+            return parse_output('LESION: none')
         first = not any(m['role'] == 'assistant' and not m.get('tool_calls') for m in messages)        # a turn that called a marking tool is no turn in words
         marked = [json.loads(m['content']) for m in messages if m['role'] == 'tool' and 'error' not in json.loads(m['content'])]
         sees = self.sees if self.sees is not None else takes_the_marks(marked) or SEES

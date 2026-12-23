@@ -40,6 +40,14 @@ LESION: name | place in the image | clear or possible
 Names to use: %(names)s, other.
 If nothing looks different from a healthy one, write: LESION: none"""
 
+# What it is told when its answer held no such line, with second_try: it had described the image, and its turn was over before the
+# list. Seen with MedGemma 2 E4B on 2026-12-23 in two of six photographs with marks ('I will now format the response as requested.');
+# in a third its turn was cut while it still planned
+LIST_NOW = """Your answer has no list of lesions yet. Write the list now and nothing else, one line for each lesion that you see, in this form:
+LESION: name | place in the image | clear or possible
+Names to use: %s, other.
+If nothing looks different from a healthy one, write: LESION: none"""
+
 # With a marking tool: the first thing the model is asked, in the conversation about the image, and what it is told if it does not call
 MARK_FIRST = 'Case %(case)s: one %(modality)s. Before you describe it, call %(tools)s: it marks the places where it finds lesions.'
 MARK_AGAIN = 'Call %s first.'
@@ -91,6 +99,20 @@ def plain(name):
     return ' '.join(w[:-1] if w.endswith('s') and not w.endswith('ss') else w for w in words)
 
 
+# The task of each part in plain words, and its first sentence: a part that is those words is the task said over, and no answer.
+# MedGemma 2 E4B, 2026-12-23: its turn was cut while it still planned, and 'FINDINGS: the lesions of your list, each with its place
+# ...' was all that stood under that name
+TASK = {name.lower(): plain(task) for name, task in re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', REPORT)}
+TASK_BEGINS = {name.lower(): plain(task.split('. ')[0]) for name, task in re.findall(r'(?m)^(FINDINGS|MEASURED|ASSESSMENT): (.*)$', REPORT)}
+
+
+def said_over(part, text):
+    """True where a part of the report is the task of that part in its own words: it holds the task's first sentence, or it is
+    six words or more that all stand in the task in that order"""
+    words = plain(text)
+    return TASK_BEGINS[part] in words or len(words.split()) >= 6 and words in TASK[part]
+
+
 def to_look_for(tools):
     """(signs {name: how it looks}, questions, mild signs) of the tools together; without signs of its own a tool's findings are looked for"""
     signs, questions, mild = {}, [], set()
@@ -102,12 +124,17 @@ def to_look_for(tools):
     return signs, questions, mild
 
 
+def names_of(signs):
+    """the names the model is to use for what it sees, each with how it looks where the tool's card says so"""
+    return ', '.join('%s (%s)' % (name, how) if how else name for name, how in signs.items())
+
+
 def look(modality, signs, questions, marking=()):
     """what the model is asked about the image before any tool has spoken; marking: the tools whose marks it is shown in it (it
     then looks at the picture with the marks, after those tools and before every other)"""
     asked = ', one sentence for each of these questions:\n' + '\n'.join('%d. %s' % (n, q) for n, q in enumerate(questions, 1)) if questions else (
         ' in two to four sentences: what is there, and what a healthy one would not show.')
-    names = ', '.join('%s (%s)' % (name, how) if how else name for name, how in signs.items())
+    names = names_of(signs)
     if marking:
         return LOOK_MARKED % dict(legend='; '.join(tool.legend() for tool in marking), questions=asked, names=names,
                                   broken=BROKEN if any(getattr(tool, 'limits', None) for tool in marking) else '')
@@ -179,10 +206,24 @@ def again(seen, marked=False):
 LINE = re.compile(r'^\W*LESIONS?\W*:(.*)$', re.I | re.M)
 
 
+FORM = 'name | place in the image | clear or possible'                           # of a line, as LOOK, LOOK_MARKED and LIST_NOW give it
+
+
+def of_the_list(line):
+    """True where the text after 'LESION:' is a line of the model's list: it has its bars, or is a name of up to four words, or says
+    that there is none. No line of it: nothing at all, the form of a line said over, and a sentence of the model's planning
+    ('- Lesions: The tool marked some areas. I need to check if I see them.', MedGemma 2 E4B, 2026-12-23)"""
+    words = plain(line)
+    if not words or words == plain(FORM):
+        return False
+    return '|' in line or len(line.split()) <= 4 or bool(re.match(r'\W*(none|no|not|nothing)\b', line, re.I))
+
+
 def notes(text, signs):
     """The answer to `look`: (its description, [{'sign', 'place', 'clear'}]), a sign once with all its places. The list is None where the
-    model wrote none: then nobody knows what it saw. A name that is none of the signs stays as it was written."""
-    lines = LINE.findall(text)
+    model wrote none: then nobody knows what it saw. A name that is none of the signs stays as it was written. What begins like a line
+    of the list and is none (`of_the_list`) stays in the description."""
+    lines = [line for line in LINE.findall(text) if of_the_list(line)]
     seen, known = {}, {plain(name): name for name in signs}
     for line in lines:
         name, place, sure = ([part.strip(' .*`') for part in line.split('|')] + ['', ''])[:3]
@@ -195,7 +236,7 @@ def notes(text, signs):
         if place and place.lower() not in one['places']:
             one['places'].append(place.lower())
         one['clear'] = one['clear'] or bool(re.match('clear', sure, re.I))
-    said = '\n'.join(line.strip() for line in LINE.sub('', text).splitlines() if line.strip())
+    said = '\n'.join(line.strip() for line in LINE.sub(lambda m: '' if of_the_list(m.group(1)) else m.group(0), text).splitlines() if line.strip())
     return said, None if not lines else [dict(sign=s['sign'], place=', '.join(s['places']), clear=s['clear']) for s in seen.values()]
 
 
@@ -291,13 +332,23 @@ def ask(result):
 
 # ------------------------------------------------------------------------------------- what the model writes
 def parts_of(text):
-    """{'findings', 'measured', 'assessment'}: the text the model wrote under each name, '' where there is none. The bars of its notes,
-    'spot | centre | clear', become commas"""
+    """{'findings', 'measured', 'assessment'}: the text the model wrote under each name, '' where there is none. Under a name that
+    stands more than once, the last: a model that says the task over before it answers ('- FINDINGS: List the lesions found ...')
+    wrote its answer after that. Only the last text of all does not displace an earlier one where it breaks off in the middle of a
+    sentence: the turn ended there ('Let's refine: FINDINGS: Microaneurysms are scattered throughout the retina, haemorrhages are
+    present in the lower half'). And a part whose text stands before the text of a part that comes before it in the report is of
+    an earlier start, which the answer did not reach again: it is missing. The bars of its notes, 'spot | centre | clear', become
+    commas"""
     pieces = re.split(r'(?im)^\W*(%s)\W*?:' % '|'.join(PARTS), text)
-    found = dict.fromkeys(PARTS, '')
-    for name, said in zip(pieces[1::2], pieces[2::2]):
+    found, at = dict.fromkeys(PARTS, ''), {}
+    for n, (name, said) in enumerate(zip(pieces[1::2], pieces[2::2])):
         said = ' '.join(re.sub(r'^[\s*#>-]+|\*\*|[\s*#]+$', ' ', line).strip() for line in said.strip().splitlines()).strip(' *')
-        found[name.lower()] = found[name.lower()] or re.sub(r'\s*\|\s*', ', ', said)
+        cut = 2 * n + 3 == len(pieces) and not re.search(r'[.!?]["\')\]]*$', said)
+        if not (cut and found[name.lower()]):
+            found[name.lower()], at[name.lower()] = re.sub(r'\s*\|\s*', ', ', said), n
+    for i, part in enumerate(PARTS):
+        if any(at.get(before, -1) > at.get(part, len(pieces)) for before in PARTS[:i]):
+            found[part] = ''
     return found
 
 
@@ -344,6 +395,8 @@ def faults(part, text, seen, findings, signs, also=None):
         return ['the number says nothing about an image like this one']
     if len(text.split()) < 2:                                                    # it now and then writes "none", and nothing else
         return ['it is one word' if text else 'it is missing']
+    if said_over(part, text):
+        return ['it is the task said over, not an answer']
     said, known = [], [s['sign'] for s in seen or []]
     said += ['a number that was not measured: %s' % n for n in unmeasured(text, findings, also)]
     said += ['a lesion that was not noted: %s' % name for name in names_in(text, signs) if name not in known]

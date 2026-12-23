@@ -77,6 +77,67 @@ def test_the_case_may_be_named_as_the_question_names_it():
         assert (result['action'], len(llm.asked)) == ('report', asked + 1), name
 
 
+PLANS = 'The disc is on the left. There are bright deposits around the macula.\n\nI will now format the response as requested.'
+
+
+def test_a_part_that_is_the_task_said_over_is_no_answer():
+    # MedGemma 2 E4B, 2026-12-23: its turn was cut while it still planned, and the task of the part was all that stood under its name
+    task = 'the lesions of your list, each with its place and whether it is clear or possible. If the list is empty, write that you saw none'
+    assert R.said_over('findings', task) and R.said_over('findings', 'The lesions of your list, each with its place and whether it is clear or possible, are these.')
+    assert R.said_over('measured', 'the probability and its variance, and in plain words how sure that is.')
+    assert R.said_over('assessment', 'What follows from both together. Say which lesions of your list support the measured result')
+    assert R.said_over('assessment', 'say which lesions of your list support the measured result and which speak against it')      # words from the middle of the task
+    for part, answer in (('findings', 'Hard exudates are clear around the macula.'), ('findings', 'The list is empty: I saw none.'), ('findings', 'It is clear.'),
+                         ('measured', 'The probability is 90 % with a variance of 0.0002, which is very sure.'),
+                         ('assessment', 'The two do not fit, and I do not decide for one of them.')):
+        assert not R.said_over(part, answer), answer
+    # the program writes that part: with no list of the model's, nothing else was wrong with those words
+    said = 'FINDINGS: %s.\n%s' % (task, WRITES.split('\n', 1)[1])
+    llm = Writer([PLANS, said], [call('classify_lesion', case_id='1'), decision('report', ['lesion'])])
+    result = Agent(llm, [brightness_tool(**EYE)], report=True).run(picture(BRIGHT), case_id='1')
+    assert result['seen'] is None and result['report']['findings']['by'] == 'program' and result['report']['findings']['faults'] == ['it is the task said over, not an answer']
+    assert task not in result_text(result)
+
+
+def test_a_look_that_ended_without_its_list_is_asked_for_the_list_once(monkeypatch):
+    # MedGemma 2 E4B, 2026-12-23, two of six photographs with marks: it described the image, wrote this last sentence, and its turn was over
+    calls = [call('classify_lesion', case_id='1'), decision('report', ['lesion'])]
+    read = lambda words, **how: (lambda llm: (Agent(llm, [brightness_tool(**EYE)], report=True, **how).run(picture(BRIGHT), case_id='1'), llm))(Writer(words, list(calls)))  # noqa: E731
+    result, llm = read([PLANS, SEES, WRITES], second_try=True)
+    assert [kind for kind, _ in llm.asked] == ['say', 'say', 'call', 'call', 'say']
+    second = llm.asked[1][1]
+    assert second[-2]['content'] == PLANS and text_of(second[-1:]).startswith('Your answer has no list of lesions yet. Write the list now and nothing else')
+    assert 'LESION: name | place in the image | clear or possible\nNames to use: haemorrhages (dark red blots), hard exudates (' in text_of(second[-1:]) and len(second) == 4      # in the conversation about the image
+    assert result['seen'] == [dict(sign='hard exudates', place='around the macula', clear=True), dict(sign='haemorrhages', place='lower left', clear=False)]
+    assert result['action'] == 'report' and result['report']['findings']['by'] == 'model'
+    # asked once: after a second answer without the list nobody knows what it saw, and the case goes on
+    result, llm = read([PLANS, PLANS, WRITES], second_try=True)
+    assert [kind for kind, _ in llm.asked] == ['say', 'say', 'call', 'call', 'say'] and result['seen'] is None and result['report']['findings']['by'] == 'program'
+    # not without second_try, and not when the list was there
+    result, llm = read([PLANS, WRITES])
+    assert [kind for kind, _ in llm.asked] == ['say', 'call', 'call', 'say'] and result['seen'] is None
+    result, llm = read([SEES, WRITES], second_try=True)
+    assert [kind for kind, _ in llm.asked] == ['say', 'call', 'call', 'say'] and len(result['seen']) == 2
+    # whoever shows the case reads that it is still looking while it writes the list, and both turns are its look
+    said = []
+    result = Agent(Writer([PLANS, SEES, WRITES], list(calls)), [brightness_tool(**EYE)], report=True, second_try=True).run(
+        picture(BRIGHT), case_id='1', on_turn=lambda messages, raw: said.append(stage(conversation(dict(messages=messages, raw=raw)), 'MedGemma')))
+    assert said[:3] == ['Step 2 of 4: The classifier is reading the image.', 'Step 1 of 4: MedGemma is looking at the image.', 'Step 2 of 4: The classifier is reading the image.']
+    assert [s[:11] for s in said] == ['Step %s of 4' % n for n in '21223444']
+    assert [s['does'] for s in conversation(result) if s['who'] == 'model'] == ['look', 'look', 'ask', 'decide', 'report']
+    # the words of the second question are part of the name of a run that can ask it, and of no other
+    name = lambda **how: Agent(MockLLM(), [brightness_tool(**EYE)], **how).version()  # noqa: E731
+    before = name(report=True, second_try=True), name(report=True), name(second_try=True)
+    monkeypatch.setattr(R, 'LIST_NOW', R.LIST_NOW + ' Now.')
+    assert name(report=True, second_try=True) != before[0] and (name(report=True), name(second_try=True)) == before[1:]
+
+
+def test_the_stand_in_says_it_saw_none_when_it_is_asked_for_the_list_it_left_out():
+    result = Agent(MockLLM(sees='A healthy retina.'), [brightness_tool(**EYE)], report=True, second_try=True).run(picture(BRIGHT), case_id='1')
+    assert [s['text'] for s in conversation(result) if s['who'] == 'model' and s['does'] == 'look'] == ['A healthy retina.', 'LESION: none'] and result['seen'] == []
+    assert Agent(MockLLM(sees='A healthy retina.'), [brightness_tool(**EYE)], report=True).run(picture(BRIGHT), case_id='1')['seen'] is None
+
+
 def test_the_classifier_gets_the_image_and_not_the_notes():
     seen = []
     tool = ClassifierTool(lambda image: seen.append(image) or [[0.9], [0.92]], 'classify_lesion', 'd', ['lesion'], **EYE)
@@ -111,10 +172,43 @@ def test_the_notes_are_read_whatever_their_spelling():
     assert [s['sign'] for s in R.notes('LESION: nodule | centre | clear\nLESION: normal-tension cupping | disc | possible', SIGNS)[1]] == ['nodule', 'normal-tension cupping']
     assert R.notes('LESION: no red reflex | centre | clear', ['no red reflex'])[1] == [dict(sign='no red reflex', place='centre', clear=True)]      # a sign of the tool all the same
     assert 'left no list' in R.again(None) and 'saw no lesion' in R.again([])
+    # a sentence of its planning that begins like a line of the list is none of its lines (MedGemma 2 E4B, 2026-12-23): it left no list
+    planning = '- Lesions: The tool marked some areas. I need to check if I see them.'
+    assert R.notes(planning, SIGNS)[1] is None
+    assert R.notes(planning + '\nLESION: hard exudates | centre | clear', SIGNS)[1] == [dict(sign='hard exudates', place='centre', clear=True)]
+    assert R.notes('LESION: None. The retina looks healthy, with no lesion anywhere in it.', SIGNS)[1] == []       # long, and still the answer "none"
+    assert R.notes('LESION: hard exudates', SIGNS)[1] == [dict(sign='hard exudates', place='', clear=False)]       # a few words without bars are a line
+    assert R.notes('LESION: hard exudates lower right', SIGNS)[1] == [dict(sign='hard exudates lower right', place='', clear=False)]       # four words: still one
+    assert R.notes('- Lesions: The tool marked some areas.', SIGNS)[1] is None                                     # five: a sentence
+    for nothing in ('No lesion is to be seen anywhere in this photograph.', 'Not one that I can make out in this image.', 'Nothing here looks different from a healthy retina.'):
+        assert R.notes('LESION: ' + nothing, SIGNS)[1] == [], nothing
+    # a name with nothing after it is the heading of its planning, and the form of a line said over is no lesion called "name"
+    assert R.notes('Here is my plan:\n- Lesions:\n  - The tool marked some areas near the macula. I need to check them.', SIGNS)[1] is None
+    assert R.notes('I will write:\n- `LESION: name | place in the image | clear or possible`', SIGNS)[1] is None
+    # what is no line of the list stays in the description
+    assert R.notes('The disc is on the left.\n%s\nLESION: hard exudates | centre | clear' % planning, SIGNS)[0] == 'The disc is on the left.\n%s' % planning
+    assert R.notes('LESION: a pale area with a dark rim beside the optic disc | left | possible', SIGNS)[1][0]['place'] == 'left'       # with its bars, as long as it likes
 
 
 def test_the_bars_of_its_notes_are_not_shown():
     assert R.parts_of('FINDINGS: spot | centre | clear\nMEASURED: **0.9**, sure\nASSESSMENT: Both fit.') == dict(findings='spot, centre, clear', measured='0.9 , sure', assessment='Both fit.')
+
+
+def test_a_task_said_over_before_the_answer_is_not_taken_for_the_answer():
+    # MedGemma 2 E4B, 2026-12-23: it wrote the three parts of the task once more, then its report. The first 'FINDINGS:' was the task
+    said = ('The report must have three parts.\n- FINDINGS: List the lesions found, their location, and whether they are clear or possible.\n'
+            '- MEASURED: Probability and variance.\n- ASSESSMENT: What follows from both.\n\n**Drafting the report:**\n\n'
+            'FINDINGS: A spot in the centre, clear.\nMEASURED: 0.9, sure.\nASSESSMENT: Both fit.')
+    assert R.parts_of(said) == dict(findings='A spot in the centre, clear.', measured='0.9, sure.', assessment='Both fit.')
+    # a part that the answer did not reach again is missing: what stands under its name is of the task said over
+    assert R.parts_of(said.rsplit('\n', 1)[0]) == dict(findings='A spot in the centre, clear.', measured='0.9, sure.', assessment='')
+    # the last text of all, where the turn was cut in the middle of a sentence, does not displace the part that was whole
+    # (the same answer of 2026-12-23 ended: "Let's refine:\nFINDINGS: Microaneurysms are scattered throughout the retina, haemorrhages are present in the lower half")
+    whole = 'FINDINGS: I saw none.\nMEASURED: 0.9, sure.\nASSESSMENT: Both fit.'
+    assert R.parts_of(whole + '\nFINDINGS: I saw') == R.parts_of(whole) == dict(findings='I saw none.', measured='0.9, sure.', assessment='Both fit.')
+    assert R.parts_of(whole + '\nASSESSMENT:')['assessment'] == 'Both fit.'
+    assert R.parts_of(whole + '\nFINDINGS: I saw two spots (both clear).')['findings'] == 'I saw two spots (both clear).'      # a whole sentence: the last
+    assert R.parts_of('FINDINGS: I saw') == dict(findings='I saw', measured='', assessment='')                              # the only text under its name stays
 
 
 @pytest.mark.parametrize('part, words, wrong', [
