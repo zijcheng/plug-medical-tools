@@ -287,8 +287,8 @@ def main(argv=None):
                                                                                'saw and what the tools measured (default: only for `phone`)')
         p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case; '
                                                                      'with a report, also ask once for the list of lesions that its look ended without')
-        p.add_argument('--triage-first', action='store_true', help='uncertainty-guided triage: run the classifier first and invoke lesion localization only when '
-                                                                   'a case is in-distribution and positive, uncertain, or unvalidated (skips localization on clearly normal and OOD images)')
+        p.add_argument('--triage-first', action='store_true', help='MedRAX-style triage-first mode: run the classifier first and let the model decide whether '
+                                                                   'to invoke lesion localization (no hardcoded localization threshold)')
 
     p = sub.add_parser('run', help='one case through the agent')
     agent_options(p)

@@ -418,7 +418,7 @@ class Agent:
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
         if self.triage_first and self.first:
             from .triage import words
-            what += ['triage_first_v2'] + words()
+            what += ['triage_first_v3'] + words()
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):

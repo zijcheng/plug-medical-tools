@@ -76,14 +76,14 @@ def test_a_flagged_case_is_marked_looked_at_and_decided_in_that_order():
 
 
 def test_a_clearly_normal_case_is_looked_at_without_marks():
-    result, model, count = read(DARK, ASK, NONE, HEALTHY, REPORT)
+    result, model, count = read(DARK, ASK, 'Localization not needed.', NONE, HEALTHY, REPORT)
     assert result['action'] == 'report' and result['findings_absent'] == ['lesion'] and count == {'classify': 1, 'mark': 0} and 'marks' not in result
-    assert [names for _, names in model.shown] == [['classify_lesion'], [], ['classify_lesion', 'submit_decision'], []]
-    assert 'A line is drawn' not in model.text(1)
+    assert [names for _, names in model.shown] == [['classify_lesion'], ['mark_lesions'], [], ['classify_lesion', 'submit_decision'], []]
+    assert 'A line is drawn' not in model.text(2)
 
 
 def test_what_it_saw_before_the_number_sends_a_normal_case_to_a_doctor():
-    result, _, _ = read(DARK, ASK, LESION, HEALTHY, REPORT)
+    result, _, _ = read(DARK, ASK, 'Localization not needed.', LESION, HEALTHY, REPORT)
     assert result['action'] == 'refer' and 'the tool says absent' in result['why'] and result['seen'][0]['sign'] == 'suspicious lesion'
 
 
@@ -104,43 +104,43 @@ def test_the_result_of_another_case_is_never_taken():
 def test_no_decision_is_taken_before_the_tools_have_spoken():
     result, _, _ = read(DARK, 'hm', 'hm', NONE, HEALTHY, ASK, HEALTHY, REPORT)
     assert replies(result)[0] == ('submit_decision', {'error': 'call first: classify_lesion'}) and result['action'] == 'report'
-    result, _, count = read(BRIGHT, ASK, 'hm', 'hm', LESION, ILL, MARK, ILL, REPORT)
-    assert replies(result)[1] == ('submit_decision', {'error': 'call first: mark_lesions'}) and count['mark'] == 1 and result['action'] == 'report'
+    # localization is optional: skipping it still lets submit_decision succeed once the classifier has answered
+    result, _, count = read(BRIGHT, ASK, 'skip', LESION, ILL, REPORT)
+    assert count == {'classify': 1, 'mark': 0} and result['action'] == 'report' and 'marks' not in result
 
 
 def test_each_tool_is_asked_for_once_more_and_answers_once():
-    result, model, count = read(BRIGHT, 'hm', ASK, 'hm', MARK, LESION, ASK, MARK, ILL, REPORT)
+    result, model, count = read(BRIGHT, 'hm', ASK, MARK, LESION, ASK, MARK, ILL, REPORT)
     assert result['action'] == 'report' and count == {'classify': 1, 'mark': 1}         # asked again, a tool gives its first answer: a new draw could take a referral back
     assert model.shown[1][0][-1]['content'][0]['text'] == 'Call classify_lesion first.'
-    assert model.shown[3][0][-1]['content'][0]['text'] == 'Call mark_lesions first.'
     first, again = [reply for name, reply in replies(result) if name == 'classify_lesion']
     assert first == again
 
 
 def test_a_look_without_a_list_is_asked_for_the_list_once():
-    result, model, _ = read(DARK, ASK, 'An even brown.', NONE, HEALTHY, REPORT, second_try=True)
-    assert 'Your answer has no list of lesions yet' in model.text(2) and result['seen'] == [] and result['action'] == 'report'
-    result, model, _ = read(DARK, ASK, 'An even brown.', HEALTHY, REPORT)
-    assert result['seen'] is None and 'left no list of lesions' in model.text(2)
+    result, model, _ = read(DARK, ASK, 'skip', 'An even brown.', NONE, HEALTHY, REPORT, second_try=True)
+    assert 'Your answer has no list of lesions yet' in model.text(3) and result['seen'] == [] and result['action'] == 'report'
+    result, model, _ = read(DARK, ASK, 'skip', 'An even brown.', HEALTHY, REPORT)
+    assert result['seen'] is None and 'left no list of lesions' in model.text(3)
 
 
 def test_a_decision_that_is_not_well_formed_gets_one_second_try():
     wrong = decision('report')                                               # the finding stands in neither list
-    result, _, _ = read(DARK, ASK, NONE, wrong, HEALTHY, REPORT, second_try=True)
+    result, _, _ = read(DARK, ASK, 'skip', NONE, wrong, HEALTHY, REPORT, second_try=True)
     assert result['action'] == 'report' and 'stands in neither list' in replies(result)[1][1]['error']
-    result, model, _ = read(DARK, ASK, NONE, wrong, wrong, REPORT, second_try=True)
+    result, model, _ = read(DARK, ASK, 'skip', NONE, wrong, wrong, REPORT, second_try=True)
     assert result['action'] == 'refer' and result['why'] == 'no valid decision from the model' and not model.turns
-    result, model, _ = read(DARK, ASK, NONE, wrong, REPORT)
+    result, model, _ = read(DARK, ASK, 'skip', NONE, wrong, REPORT)
     assert result['action'] == 'refer' and not model.turns
 
 
 def test_a_turn_without_a_call_is_reminded_and_does_not_end_the_case():
-    result, model, _ = read(DARK, ASK, NONE, 'hm', HEALTHY, REPORT)
-    assert result['action'] == 'report' and 'Use the tools.' in model.text(3)
+    result, model, _ = read(DARK, ASK, 'skip', NONE, 'hm', HEALTHY, REPORT)
+    assert result['action'] == 'report' and 'Use the tools.' in model.text(4)
 
 
 def test_the_report_is_checked_by_the_program():
-    result, _, _ = read(DARK, ASK, NONE, HEALTHY, 'FINDINGS: A haemorrhage.\nMEASURED: The probability is 0.77.\nASSESSMENT: Treat it with a laser.')
+    result, _, _ = read(DARK, ASK, 'skip', NONE, HEALTHY, 'FINDINGS: A haemorrhage.\nMEASURED: The probability is 0.77.\nASSESSMENT: Treat it with a laser.')
     said = {part: (one['by'], one['text']) for part, one in result['report'].items()}
     assert said['measured'][0] == said['assessment'][0] == 'program' and '0.039' in said['measured'][1]
     assert not any(word in text for _, text in said.values() for word in ('0.77', 'laser'))
@@ -157,7 +157,7 @@ def test_other_words_to_the_model_are_another_version(monkeypatch):
     version = lambda **how: Agent(Model(), [brightness_tool(), marker], report=True, **how).version()       # noqa: E731
     before, plain = version(triage_first=True), version()
     assert before != plain and before == version(triage_first=True)
-    for name in ('TRIAGE_SYSTEM', 'TRIAGE', 'CALL_FIRST', 'FLAGGED', 'WEIGH_NOW', 'WEIGH_BOTH'):
+    for name in ('TRIAGE_SYSTEM', 'TRIAGE', 'CALL_FIRST', 'CHOOSE_LOCALIZE', 'CHOOSE_DECIDE', 'WEIGH_NOW', 'WEIGH_BOTH'):
         with monkeypatch.context() as changed:
             changed.setattr(T, name, getattr(T, name) + ' Be quick.')
             assert version(triage_first=True) != before and version() == plain, name

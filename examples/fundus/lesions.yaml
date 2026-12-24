@@ -1,6 +1,6 @@
 # Pretrained binary fundus lesion localizer (MIT license: ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d, trained on
-# DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions). Used selectively under the uncertainty-guided triage-first workflow to show MedGemma 2
-# where suspicious retinal lesions are on in-distribution positive/uncertain cases; the calibrated Bayesian classifier (tool.yaml) and safety guard decide doctor referral.
+# DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions). Used selectively under the MedRAX-style triage-first workflow: MedGemma 2
+# decides after the classifier whether to invoke localization; the calibrated Bayesian classifier (tool.yaml) and safety guard decide doctor referral.
 name: mark_retinal_lesions
 description: Marks suspicious lesion regions in one colour photograph of the retina to guide visual inspection.
 modality: colour fundus photograph
@@ -15,7 +15,7 @@ told: 5
 
 notes: >-
   Suspicious regions are outlined by a pretrained fundus lesion U-Net (SE-ResNeXt50-32x4d, MIT) to show MedGemma where to look.
-  Under the triage-first workflow, clearly normal and out-of-distribution images skip localization; the calibrated Bayesian classifier and guard decide referral.
+  Under the triage-first workflow, MedGemma decides after the classifier whether localization is needed; the calibrated Bayesian classifier and guard decide referral.
 
 looks:
   suspicious lesion: retinal lesion (microaneurysm, haemorrhage, hard exudate, or cotton-wool spot)

@@ -21,7 +21,6 @@ import json
 import sys
 
 from . import report as R
-from .tool import UNLIKE
 
 # One set of colours per appearance. Text colours are held to 4.5:1 on the card (tests/test_display.py computes it).
 THEMES = {
@@ -395,19 +394,13 @@ STAGES_TRIAGE_SKIP = ('The classifier is reading the image', '%s is looking at t
 
 
 def _triage_skipped(steps, marks, done):
-    """True in triage-first mode once the classifier answered and Policy A skipped localization (clearly normal or OOD)."""
+    """True in triage-first mode once the classifier answered and the model chose to skip localization."""
     if marks or 'mark' in done or 'answer' not in done:
         return False
-    if any(s['who'] == 'agent' and R.LOOK.split('%')[0] in s['text'] for s in steps):
-        return True
-    clf_answers = [s['answer'] for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision'
-                   and isinstance(s['answer'], dict) and 'marked' not in s['answer'] and 'error' not in s['answer']]
-    if not clf_answers:
-        return False
-    if any(UNLIKE in a for a in clf_answers):
-        return True
-    verdicts = [f.get('verdict_of_the_validated_rule') or f.get('verdict_of_the_rule') for a in clf_answers for f in a.get('findings') or []]
-    return bool(verdicts) and all(v == 'absent' for v in verdicts)
+    answered_at = next((i for i, s in enumerate(steps) if s['who'] == 'tool' and s['name'] != 'submit_decision'
+                        and isinstance(s['answer'], dict) and 'marked' not in s['answer'] and 'error' not in s['answer']), len(steps))
+    after = steps[answered_at + 1:]
+    return any(s.get('does') == 'write' or (s['who'] == 'agent' and R.LOOK.split('%')[0] in s['text']) for s in after)
 
 
 def stage(steps, called='The model', marking=False):
@@ -424,6 +417,8 @@ def stage(steps, called='The model', marking=False):
         if _triage_skipped(steps, marks, done):
             n = 3 if 'decide' in done else 2 if 'look' in done else 1
             return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE_SKIP), STAGES_TRIAGE_SKIP[n] % called if '%s' in STAGES_TRIAGE_SKIP[n] else STAGES_TRIAGE_SKIP[n])
+        if 'answer' in done and not marks and 'mark' not in done and 'look' not in done and 'decide' not in done:
+            return 'Step 2 of %d: %s is deciding whether to run lesion localization.' % (len(STAGES_TRIAGE), called)
         n = 4 if 'decide' in done else 3 if 'look' in done else 2 if marks else 1 if 'answer' in done else 0
         return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE), STAGES_TRIAGE[n] % called if '%s' in STAGES_TRIAGE[n] else STAGES_TRIAGE[n])
     n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0

@@ -13,9 +13,9 @@ A classifier can bring pictures to try: the images in a folder `examples` beside
 of their files.
 
 It can also bring a tool that marks WHERE lesions are (segment.py): a card `lesions.yaml` beside its own. Under the app's
-Bayesian-gated triage-first workflow, the classifier runs first; if the image is in-distribution and flagged as positive or
-uncertain, the marking tool outlines suspicious regions before MedGemma 2 reviews the image (clearly normal and out-of-distribution
-images skip localization). The page shows the marked image with the report when localized. Where the weights that card names are not
+MedRAX-style triage-first workflow, the classifier runs first; MedGemma 2 then inspects the image and classifier output and
+decides itself whether to invoke the marking tool to outline suspicious regions before reviewing the image (no hardcoded
+localization threshold). The page shows the marked image with the report when localized. Where the weights that card names are not
 there, the app runs without it and says so.
 """
 import argparse
