@@ -3,7 +3,7 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/zijcheng/plug-medical-tools/blob/main/notebooks/quickstart_colab.ipynb)
 
 **[MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it), a selective binary lesion localizer, and your own calibrated Bayesian classifier, in one app on your own laptop.**
-In a **MedRAX-style triage-first workflow** (inspired by [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968)), the Bayesian classifier measures the image (probability mean and 95 % credible interval) first; MedGemma 2 then inspects the image and classifier output and decides itself whether to call a public MIT-licensed pretrained binary lesion localizer to outline suspicious regions (no hardcoded localization threshold), and a calibrated safety guard uses the Bayesian uncertainty to decide one thing: **the result goes out as it is**, or **a doctor reads the image**.
+In a **MedRAX-style triage-first workflow** (inspired by [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968)), the Bayesian classifier measures the image (probability mean and 95 % credible interval) first; MedGemma 2 then inspects the image and classifier output and decides itself whether to call a public MIT-licensed pretrained binary lesion localizer to outline suspicious regions (no hardcoded localization threshold). At the end it decides one thing: **the result goes out as it is**, or **a doctor reads the image**.
 
 > Research software. Not a medical device, and not for use in the care of patients.
 
@@ -55,11 +55,11 @@ irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.p
 ### The classifier in it
 
 The app comes with a **practice classifier**: it finds a brighter square in grey noise and knows nothing of medicine. Three
-pictures on its page show how a case can end: reported as present, reported as absent, and sent to a doctor. Another classifier
+pictures on its page are there to try: one with a clear square, one without, and one that is hard to tell. Another classifier
 takes its place:
 
 **Your own.** Describe it in [a card](#your-model-as-a-tool), [set its limits](#limits-and-the-guard), and name the card once; the
-app keeps it. Without limits every image goes to a doctor.
+app keeps it. The app takes from the limits file how the probabilities are recalibrated, and applies no limit.
 
 ```bash
 ~/.medgemma-tools/venv/bin/medgemma-tools app --tool my_classifier/tool.yaml
@@ -114,12 +114,14 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\medgemma-tools"
 3. **MedGemma weighs both**, with the image still in front of it.
 4. **It writes [the report](#the-report)**: what it saw, what was measured, and what follows from both.
 
-In the app MedGemma is told the probability and its interval, but neither the limits nor their verdict: the decision is its own, and
-the limits only check it.
+**In the app MedGemma decides.** It is told the probability, its interval and its variance, and no threshold: no limit chooses for it
+whether to mark lesions, and none overrules its decision. How often that decision is right has not been measured. A doctor reads the
+image where MedGemma asks for one or hands in no valid decision, where the image is unlike all those the classifier knows, and
+where MedGemma saw a sign clearly and then calls the disease absent.
 
-A fixed rule has the last word. A result goes out only when the whole interval lies on one side of limits that were set on
-validation cases, and when MedGemma agrees. Otherwise a doctor reads the image. MedGemma can send an image to a doctor, never keep
-it from one. On a Mac with an M3 chip a practice picture takes about two minutes, on a PC with four processors and no graphics
+On the command line and in Python a fixed rule has the last word, unless `Agent(..., model_decides=True)` says otherwise: a result
+goes out only when the whole interval lies on one side of [limits](#limits-and-the-guard) that were set on validation cases, and
+when MedGemma agrees. On a Mac with an M3 chip a practice picture takes about two minutes, on a PC with four processors and no graphics
 card six to seven. An older laptop, or an image with more to describe, takes longer.
 
 **With a network that marks lesions** the case begins one step earlier. MedGemma asks that network first. It draws a line round

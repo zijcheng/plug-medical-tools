@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from helpers import BRIGHT, png, soon
+from helpers import BRIGHT, MIDDLE, png, soon
 from medgemma_tools import MockLLM
 from medgemma_tools import app as A
 from medgemma_tools import cards
@@ -140,7 +140,7 @@ def test_an_example_is_read_from_the_click_to_the_card(home):
     assert re.fullmatch(r'http://127\.0\.0\.1:\d+/%s/' % KEY, address)       # this laptop alone
     page = ask(address)[2]
     assert 'It is read on this laptop and goes nowhere else.' in page and 'a bright one' in page and page.count('<img') == 1
-    assert 'A classifier for &lt;tests&gt;.' in page and 'Version abababa of 2026-12-22.' in page and 'data-go="/%s/update"' % KEY in page and 'has no limits' not in page
+    assert 'A classifier for &lt;tests&gt;.' in page and 'Version abababa of 2026-12-22.' in page and 'data-go="/%s/update"' % KEY in page and A.MODEL_DECIDES in page
     status, headers, _ = ask(address + 'example/0', 'PUT', b'')
     assert status == 201 and headers['Location'].startswith('/%s/case/' % KEY)
     case = address[:-len('/%s/' % KEY)] + headers['Location']
@@ -413,7 +413,7 @@ def test_a_card_the_app_could_not_start_with_is_not_taken(home, tmp_path, monkey
     with_marks(mine)
     A.main(['--tool', str(mine / 'tool.yaml')])                              # the pair as it is meant
     assert I.read(home / 'settings.json')['tool'] == str(mine / 'tool.yaml') and [tool.name for tool in A.tools_of(mine / 'tool.yaml')[0]] == ['mark_lesions', 'classify_lesion']
-    assert A.tools_of(mine / 'tool.yaml')[0][1].show_limits is False         # MedGemma decides without the limits, and the guard has them
+    assert A.tools_of(mine / 'tool.yaml')[0][1].show_limits is False         # MedGemma is not told them
 
 
 def test_a_full_disk_leaves_no_medgemma_behind(home, monkeypatch):
@@ -425,11 +425,21 @@ def test_a_full_disk_leaves_no_medgemma_behind(home, monkeypatch):
     assert app.ended() and 'No space left' in str(app.failed[0])
 
 
-def test_a_classifier_without_limits_is_named_on_the_page(home):
-    (home / 'tool' / 'tool.limits.json').unlink()
+@pytest.mark.parametrize('limits', [True, False])
+def test_medgemma_decides_and_no_limit_overrules_it(home, limits):
+    """an image between the limits, 0.20 and 0.71: the stand-in calls it present from 0.5, and that goes out"""
+    (home / 'tool' / 'examples' / 'a bright one.png').write_bytes(png(MIDDLE))
+    if not limits:                                                           # a classifier that never had any is read in the same way
+        (home / 'tool' / 'tool.limits.json').unlink()
     app = Running(home)
-    assert 'This classifier has no limits yet, so every image goes to a doctor.' in ask(app.address())[2]
-    assert I.end_running(home) and app.ended()
+    address = app.address()
+    assert A.MODEL_DECIDES in ask(address)[2]
+    case = address[:-len('/%s/' % KEY)] + ask(address + 'example/0', 'PUT', b'')[1]['Location']
+    soon(lambda: 'Reported: ' in ask(case)[2] or 'Referred to' in ask(case)[2])
+    page = ask(case)[2]
+    assert 'Reported: ' in page and 'decided this by itself. No limit has checked it.' in page and 'No limit is used' in page
+    assert not any(words in page for words in ('Validated limits', 'validated limits', '0.710', 'certain enough: its interval'))
+    assert I.end_running(home) and app.ended() and not app.failed
 
 
 def test_a_click_while_the_last_one_is_ending_starts_a_new_one(home, monkeypatch):

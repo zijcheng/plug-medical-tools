@@ -10,6 +10,8 @@ from PIL import Image
 
 from medgemma_tools import Agent
 from medgemma_tools import triage as T
+from medgemma_tools.agent import own_word
+from medgemma_tools.display import result_card, result_text
 from medgemma_tools.segment import SegmentationTool
 
 LESION = 'LESION: suspicious lesion | upper left | clear'
@@ -153,6 +155,43 @@ def test_the_limits_check_a_decision_the_model_made_without_them():
             assert not any(word in model.text(n) for word in ('limits', 'verdict', '0.71', 'not certain enough: a doctor reads')), n
         assert 'interval_95' in model.text(3)
     assert read(DARK, ASK, 'skip', NONE, HEALTHY, REPORT, show_limits=False)[0]['action'] == 'report'
+
+
+def decides(brightness, *turns, **how):
+    return read(brightness, *turns, show_limits=False, model_decides=True, **how)[0]
+
+
+def test_where_the_model_decides_no_limit_overrules_it():
+    for brightness in (DARK, MIDDLE, BRIGHT):                                # below, between and above the limits 0.20 and 0.71
+        for says, present, word in ((HEALTHY, [], 'absent'), (ILL, ['lesion'], 'present')):
+            result = decides(brightness, ASK, 'skip', NONE, says, REPORT)
+            assert (result['action'], result['findings_present'], result['why']) == ('report', present, 'the model decided, and no limit checked it')
+            one = result['findings'][0]
+            assert (one['decided'], one['limits'], one['verdict'], one['validated']) == (word, None, None, False) and not result['validated'] and result['verdicts'] == {'lesion': None}
+            said = result_text(result) + result_card(result) + json.dumps(result['report']) + json.dumps(result['messages'], default=str)
+            assert not any(words in said for words in ('0.710', '0.200', 'alidated limits', 'certain enough to say', 'not certain enough for an answer', 'has no limits'))
+            assert 'No limit has checked it' in said and '%s</div>' % word.capitalize() in result_card(result)
+
+
+def test_where_the_model_decides_a_doctor_still_reads_what_it_leaves_open():
+    result = decides(DARK, ASK, 'skip', NONE, decision('refer'), REPORT)
+    assert (result['action'], result['why'], result['findings'][0]['decided']) == ('refer', 'the model refers', 'refer')
+    assert decides(DARK, ASK, 'skip', NONE, decision('report'), REPORT)['why'] == 'no valid decision from the model'
+    # it saw a lesion clearly, and then calls it absent
+    for brightness in (DARK, MIDDLE):
+        result = decides(brightness, ASK, 'skip', LESION, HEALTHY, REPORT)
+        assert (result['action'], result['why']) == ('refer', 'the model saw suspicious lesion in the image, and then decided absent')
+    assert decides(DARK, ASK, 'skip', LESION, ILL, REPORT)['action'] == 'report'
+    assert decides(DARK, ASK, 'skip', LESION.replace('clear', 'possible'), HEALTHY, REPORT)['action'] == 'report'
+    healthy = dict(action='report', findings_present=[], findings_absent=['lesion'])
+    assert own_word(healthy, {'lesion': 'absent'}, strange=True)[0] == own_word(healthy, {})[0] == 'refer'
+
+
+def test_the_model_decides_or_validated_limits_are_required_not_both():
+    with pytest.raises(ValueError, match='no limit has a say'):
+        Agent(Model(), [brightness_tool()], model_decides=True, require_validated=True)
+    name = lambda **how: Agent(Model(), [brightness_tool()], **how).version()       # noqa: E731
+    assert name(model_decides=True) != name()
 
 
 def test_a_turn_without_a_call_is_reminded_and_does_not_end_the_case():

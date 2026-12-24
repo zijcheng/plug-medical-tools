@@ -277,6 +277,8 @@ def noted(seen, who='The model'):
 
 SURE = {'present': 'That is certain enough to say: present', 'absent': 'That is certain enough to say: absent', 'refer': 'That is not certain enough for an answer',
         None: 'The classifier has no limits yet, so nothing says whether that is certain enough'}
+# where the model decides: of the number, and the reason of a result that went out on its word
+NO_LIMIT, OWN_WORD = 'No limit is held against it', 'the model decided, and no limit checked it'
 UNKNOWN = 'That number says nothing here: the image is unlike all those the classifier knows'
 
 
@@ -289,7 +291,7 @@ def measured(findings):
             text += ', variance %s' % number(f['variance'])
         if f.get('interval'):
             text += ', %d %% interval %s to %s' % (f['level'], number(f['interval'][0]), number(f['interval'][1]))
-        out.append('%s. %s.' % (text, UNKNOWN if f.get('unlike') else SURE[f['verdict']]))
+        out.append('%s. %s.' % (text, UNKNOWN if f.get('unlike') else NO_LIMIT if 'decided' in f else SURE[f['verdict']]))
     return ' '.join(out) or 'No tool gave a number.'
 
 
@@ -298,6 +300,8 @@ def together(seen, findings, verdicts, mild=(), who='The model'):
     against, there, who = unexplained(seen, verdicts, mild), 'present' in verdicts.values(), who.replace('The ', 'the ', 1)
     if any(f.get('unlike') for f in findings):
         return 'The classifier does not know images like this one, so its number neither supports nor contradicts what %s saw. A doctor has to look at the image.' % who
+    if any('decided' in f for f in findings):
+        return '%s weighed the number against the image and decided by itself. No limit has checked that.' % capital(who)
     if against:
         return 'The two do not fit: %s saw %s, and the classifier says absent. A doctor has to look at the image.' % (who, listed(against))
     if not verdicts or set(verdicts.values()) - {'present', 'absent'}:           # 'refer', or None: it has no limits
@@ -317,6 +321,9 @@ def next_step(result):
         return 'A doctor reads this image.'
     if result['findings_present']:
         return 'The patient goes to a doctor for treatment, as with any reading that finds %s.' % listed(result['findings_present'])
+    if any('decided' in f for f in result['findings']):
+        return ('%s decided that no doctor has to read this image. No validated limit has checked that, and it can be wrong. Regular examinations stay as planned, '
+                'and whoever has complaints sees a doctor.' % result.get('called', 'The model'))
     return 'The limits of the tool ask for no doctor here. Regular examinations stay as planned, and whoever has complaints sees a doctor.'
 
 
@@ -429,7 +436,7 @@ def faults(part, text, seen, findings, signs, also=None):
     if part == 'findings':
         said += ['left out: %s' % name for name in known if plain(name) not in plain(text)]
     elif any(f['verdict'] not in ('present', 'absent') for f in findings) and any(SURELY.search(s) and not NO.search(s) and not HARDLY.search(s) for s in sentences(text)):
-        said += ['it calls certain what the validated limits do not']            # a narrow interval between the limits is read as an answer
+        said += ['it calls certain what no limit was held against' if any('decided' in f for f in findings) else 'it calls certain what the validated limits do not']            # a narrow interval between the limits is read as an answer
     if part == 'measured':
         said += ['the probability is missing'] * (not any(abs(x - (100 if percent or x > 1 else 1) * f['probability']) <= off for x, off, percent in numbers(text) for f in findings))
     return said
