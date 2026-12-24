@@ -1,5 +1,5 @@
 # Pretrained binary fundus lesion localizer (MIT license: ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d, trained on
-# DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions). Used selectively under the MedRAX triage-first workflow to show MedGemma 2
+# DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions). Used selectively under the triage-first workflow to show MedGemma 2
 # where suspicious retinal lesions are; the calibrated Bayesian classifier (tool.yaml) and safety guard decide doctor referral.
 name: mark_retinal_lesions
 description: Marks suspicious lesion regions in one colour photograph of the retina to guide visual inspection.
@@ -8,6 +8,7 @@ kinds: [suspicious lesion]
 
 loader: lesions:load_pretrained
 checkpoint: ${FUNDUS_DR}/fundus_lesions_pretrained.safetensors
+limits: ${FUNDUS_DR}/fundus_lesions_pretrained.limits.json      # need not exist. Not lesions.limits.json: that one belongs to lesions.pt
 cut: 0.5
 smallest: 16
 told: 5

@@ -3,7 +3,7 @@
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/zijcheng/plug-medical-tools/blob/main/notebooks/quickstart_colab.ipynb)
 
 **[MedGemma 2](https://huggingface.co/google/medgemma-2-E4B-it), a selective binary lesion localizer, and your own calibrated Bayesian classifier, in one app on your own laptop.**
-Following the **MedRAX / MedAgent-Pro** triage-first agent workflow, the Bayesian classifier measures the image (probability mean and 95 % credible interval) first; when a case is positive or uncertain, a public MIT-licensed pretrained binary lesion localizer outlines suspicious regions to guide MedGemma 2 where to look (skipped on clearly normal eyes), and a calibrated safety guard uses the Bayesian uncertainty to decide one thing: **the result goes out as it is**, or **a doctor reads the image**.
+In an **uncertainty-guided triage** of our own, inspired by tool-using medical agents such as [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968), the Bayesian classifier measures the image (probability mean and 95 % credible interval) first; when a case is positive or uncertain, a public MIT-licensed pretrained binary lesion localizer outlines suspicious regions to guide MedGemma 2 where to look (skipped on clearly normal eyes), and a calibrated safety guard uses the Bayesian uncertainty to decide one thing: **the result goes out as it is**, or **a doctor reads the image**.
 
 > Research software. Not a medical device, and not for use in the care of patients.
 

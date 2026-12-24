@@ -61,7 +61,8 @@ By default (`lesions.yaml`), the app uses a public MIT-licensed **pretrained bin
 ([`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`](https://huggingface.co/ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d),
 trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 × 1,024 with Dice loss, collapsing `1 - p(background)` into a single
 binary `"suspicious lesion"` map — 0.728 pooled binary Dice / 0.573 IoU on IDRiD test samples, 0 false blobs on clean normal eyes).
-Under the **MedRAX / MedAgent-Pro triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`),
+Under the **uncertainty-guided triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`; inspired by
+tool-using agents such as [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968), neither of which prescribes this order),
 the Bayesian DR classifier runs first: **clearly normal eyes skip localization completely** (keeping healthy eyes clean), while positive
 or uncertain cases trigger the binary localizer to show MedGemma 2 where to look. The calibrated Bayesian classifier's 95 % credible
 interval and safety guard decide whether to report or refer to a doctor.
