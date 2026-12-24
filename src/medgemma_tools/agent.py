@@ -416,7 +416,7 @@ class Agent:
         what += [NO_TOOL, OTHER_CASE, NO_CASE, ANOTHER]
         what += [self.llm.AFTER_A_TOOL] if self.first and self.report and hasattr(self.llm, 'AFTER_A_TOOL') else []      # its turns in words follow a tool's answer there
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
-        what += ['triage_first'] if self.triage_first and self.first else []
+        what += ['triage_first_v2'] if self.triage_first and self.first else []
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):
@@ -452,6 +452,8 @@ class Agent:
         result = without_pixels(result)
         rule, p = {}, {}
         for tool in self.tools:
+            if not tool.findings:
+                continue
             answer, verdicts = (result['tool_answers'][tool.name], None) if tool.name in result['tool_answers'] else tool.run(case)
             rule.update(verdicts if verdicts is not None else {f: result['verdicts'].get(f) for f in tool.findings})
             p.update({f['finding']: f['probability'] for f in answer.get('findings', [])})

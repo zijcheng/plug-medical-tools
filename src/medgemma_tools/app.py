@@ -12,9 +12,11 @@ window the icon opened. The page can end it too.
 A classifier can bring pictures to try: the images in a folder `examples` beside its card are offered on the page, under the names
 of their files.
 
-It can also bring a tool that marks WHERE lesions are (segment.py): a card `lesions.yaml` beside its own. MedGemma 2 then asks that
-tool first, is shown the image with the marks, and looks at the marked places before the classifier gives its number. The page
-shows the marked image with the report. Where the weights that card names are not there, the app runs without it and says so.
+It can also bring a tool that marks WHERE lesions are (segment.py): a card `lesions.yaml` beside its own. Under the app's
+Bayesian-gated triage-first workflow, the classifier runs first; if the image is in-distribution and flagged as positive or
+uncertain, the marking tool outlines suspicious regions before MedGemma 2 reviews the image (clearly normal and out-of-distribution
+images skip localization). The page shows the marked image with the report when localized. Where the weights that card names are not
+there, the app runs without it and says so.
 """
 import argparse
 import html

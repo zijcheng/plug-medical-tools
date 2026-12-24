@@ -63,7 +63,7 @@ trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 × 1,024 wit
 binary `"suspicious lesion"` map — 0.728 pooled binary Dice / 0.573 IoU on IDRiD test samples, 0 false blobs on clean normal eyes).
 Under the **uncertainty-guided triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`; inspired by
 tool-using agents such as [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968), neither of which prescribes this order),
-the Bayesian DR classifier runs first: **clearly normal eyes skip localization completely** (keeping healthy eyes clean), while positive
+the Bayesian DR classifier runs first: **clearly normal eyes and out-of-distribution images skip localization completely** (keeping healthy eyes clean and avoiding spurious marks on non-fundus images), while in-distribution positive
 or uncertain cases trigger the binary localizer to show MedGemma 2 where to look. The calibrated Bayesian classifier's 95 % credible
 interval and safety guard decide whether to report or refer to a doctor.
 

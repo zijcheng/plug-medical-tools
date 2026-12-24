@@ -1,20 +1,46 @@
-"""Uncertainty-guided triage-first pipeline with calibrated Bayesian uncertainty referral.
+"""Uncertainty-guided triage-first pipeline with isolated visual review (arXiv:2509.13234) and calibrated Bayesian uncertainty referral.
 
 Inspired by tool-using medical agents such as MedRAX (arXiv:2502.02673) and MedAgent-Pro (arXiv:2503.18968). The fixed order
 below is not theirs: in MedRAX the language model chooses its tools itself, and neither runs a classifier first as a triage.
 
-Order of a case:
-    1. Classifier FIRST (triage): probability mean, 95% credible interval (CI), variance, OOD check, validated rule verdict.
-    2. Selective lesion localization SECOND (ONLY if flagged: present, uncertain/refer, unvalidated, or OOD):
-       clearly normal eyes skip localization completely so healthy photographs stay clean with zero false marks.
-    3. Visual inspection of the image (annotated with binary lesion regions if flagged; clean unmarked image if normal).
-    4. Final decision (`submit_decision`) synthesizing visual findings and classifier mean & 95% CI.
+Order of a case (Policy A):
+    1. Classifier FIRST (triage): Bayesian probability mean, 95% credible interval (CI), variance, OOD check, validated rule verdict.
+    2. Selective lesion localization SECOND (ONLY if NOT OOD and classifier verdict is 'present', 'refer'/uncertain, or unvalidated):
+       clearly normal eyes ('absent') and out-of-distribution (UNLIKE) images skip localization completely.
+    3. Visual inspection in an isolated conversation (no classifier numbers shown): annotated image if localized; clean image otherwise.
+    4. Final synthesis & decision (`submit_decision`) weighing visual findings against classifier mean & 95% CI.
     5. Calibrated Bayesian safety guard (report vs. refer to a doctor) + structured clinical report.
 """
 import json
 
 from . import report as R
 from .tool import UNLIKE
+
+TRIAGE_SYSTEM = """You read medical images for a doctor, together with examination tools. Each classifier reads the image by itself and answers with a probability (the mean over the passes of its network) and with how uncertain it is (their variance and interval).
+Call the classifier first to triage the case. If asked to call a lesion localization tool, call it next. After your visual review of the image, weigh both: what you see in the image and what the tools measured. Neither is right by itself; where they disagree, look at the image again. Then call submit_decision once. It decides one thing: is the reading certain enough?
+- final_diagnosis: yes. What you see and what the tools measured support each other, and the tools are certain, whether a disease is present or absent.
+- doctor_reads: no, a doctor must look at the image. Choose it when what you see disagrees with a tool, when a tool is not certain enough, when the image is of poor quality or shows something the tools do not cover, and whenever you are in doubt: a missed disease is worse than an unneeded reading.
+For a final diagnosis put every finding the tools report into exactly one of the two lists: findings_present if it is there, findings_absent if it is not. Only the findings of the tools belong there, never the lesions you saw; name those in the reason. Never invent a number."""
+
+
+def triage_notes(seen, marked=False):
+    """Summary of the model's visual review for the synthesis step in triage-first mode."""
+    kind = 'marked image' if marked else 'image'
+    if seen is None:
+        return 'You reviewed the %s, but left no list of lesions. Weigh the tool results and the image, then call submit_decision.' % kind
+    if not seen:
+        return 'In your visual review of the %s, you saw no lesion. Weigh the tool results and the image, then call submit_decision.' % kind
+    return 'In your visual review of the %s, you noted:\n%s\nWeigh the tool results and the image, then call submit_decision.' % (
+        kind, '\n'.join('- %s there: %s%s' % ('clearly' if s['clear'] else 'possibly', s['sign'], ', ' + s['place'] if s['place'] else '') for s in seen))
+
+
+def should_localize(verdicts, answers):
+    """Policy A: trigger selective lesion localization only when the classifier ran, the image is NOT out-of-distribution (UNLIKE),
+    and at least one finding is flagged ('present', 'refer'/uncertain, or unvalidated None). Clearly normal ('absent') and OOD
+    images skip localization."""
+    if not verdicts or any(UNLIKE in a for a in answers.values()):
+        return False
+    return any(v != 'absent' for v in verdicts.values())
 
 
 def run_triage_first(agent, case, on_turn=None):
@@ -40,6 +66,20 @@ def run_triage_first(agent, case, on_turn=None):
         given = c['arguments'].get('case_id') if isinstance(c['arguments'], dict) else None
         return {'error': OTHER_CASE % (case['id'], NO_CASE if given in (None, '') else ANOTHER, c['name'], case['id'])}
 
+    def run_classifier(tool):
+        if tool.name not in answers:
+            answers[tool.name], v = tool.run(case)
+            verdicts.update(v)
+        return answers[tool.name]
+
+    def run_marker(tool):
+        if tool.name not in answers:
+            read = tool.read(case)
+            answers[tool.name], marks[tool.name] = read['answer'], read['marks']
+            if read['picture'] is not None:
+                pictures[tool.name] = read['picture']
+        return answers[tool.name]
+
     def turn_of(conversation, answer, turn, word):
         raw.append(answer.get('raw', ''))
         calls = [dict(c, id='%s_%d_%d' % (word, turn, i)) for i, c in enumerate(answer['tool_calls'])]
@@ -47,32 +87,27 @@ def run_triage_first(agent, case, on_turn=None):
                              'tool_calls': [{'id': c['id'], 'type': 'function', 'function': {'name': c['name'], 'arguments': c['arguments']}} for c in calls]})
         return calls
 
-    def say(asked, before=()):
+    def say(asked, before=(), after=()):
         look.append({'role': 'user', 'content': asked})
         answer = (getattr(agent.llm, 'say', None) or (lambda messages: agent.llm(messages, [])))(look)
         raw.append(answer.get('raw', ''))
         look.append({'role': 'assistant', 'content': answer['content'], 'reasoning': '', 'tool_calls': []})
         if on_turn:
-            on_turn(list(before) + look, raw)
+            on_turn(list(before) + (look[:-2] + list(after) + look[-2:] if after else look), raw)
         return answer['content']
 
     # Step 1: Classifier FIRST (triage)
     clf_names = [t.name for t in classifiers]
     clf_schemas = [t.schema() for t in classifiers]
+    system_prompt = TRIAGE_SYSTEM if agent.report and agent.system is R.WEIGH else agent.system
     triage_prompt = 'Case %s: one %s. Call %s first to triage the case.' % (case['id'], modality, R.listed(clf_names))
-    messages = [{'role': 'system', 'content': agent.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': triage_prompt}]}]
+    messages = [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': content + [{'type': 'text', 'text': triage_prompt}]}]
     for turn in range(2):
         calls = turn_of(messages, agent.llm(messages, clf_schemas), turn, 'triage')
         if on_turn:
             on_turn(list(messages), raw)
         for c in calls:
-            if c['name'] in clf_names and named(c):
-                if c['name'] not in answers:
-                    answers[c['name']], v = by_name[c['name']].run(case)
-                    verdicts.update(v)
-                reply = answers[c['name']]
-            else:
-                reply = refused(c, clf_names)
+            reply = run_classifier(by_name[c['name']]) if c['name'] in clf_names and named(c) else refused(c, clf_names)
             messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
             if on_turn:
                 on_turn(list(messages), raw)
@@ -81,8 +116,8 @@ def run_triage_first(agent, case, on_turn=None):
             break
         messages.append({'role': 'user', 'content': [{'type': 'text', 'text': 'Call %s first.' % R.listed(missing)}]})
 
-    # Step 2: Selective binary localization SECOND (ONLY if flagged: positive, uncertain/refer, unvalidated, or OOD)
-    flagged = not verdicts or any(v != 'absent' for v in verdicts.values()) or any(UNLIKE in a for a in answers.values())
+    # Step 2: Selective binary localization SECOND (Policy A: only if NOT OOD and classifier flagged positive, uncertain/refer, or unvalidated)
+    flagged = should_localize(verdicts, answers)
     active_first = list(agent.first) if flagged else []
     if active_first:
         mark_names = [t.name for t in active_first]
@@ -93,15 +128,7 @@ def run_triage_first(agent, case, on_turn=None):
             if on_turn:
                 on_turn(list(messages), raw)
             for c in calls:
-                if c['name'] in mark_names and named(c):
-                    if c['name'] not in answers:
-                        read = by_name[c['name']].read(case)
-                        answers[c['name']], marks[c['name']] = read['answer'], read['marks']
-                        if read['picture'] is not None:
-                            pictures[c['name']] = read['picture']
-                    reply = answers[c['name']]
-                else:
-                    reply = refused(c, mark_names)
+                reply = run_marker(by_name[c['name']]) if c['name'] in mark_names and named(c) else refused(c, mark_names)
                 messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                 if on_turn:
                     on_turn(list(messages), raw)
@@ -110,7 +137,7 @@ def run_triage_first(agent, case, on_turn=None):
                 break
             messages.append({'role': 'user', 'content': [{'type': 'text', 'text': R.MARK_AGAIN % R.listed(missing)}]})
 
-    # Step 3: Visual inspection (annotated image if flagged & marked; clean unmarked image if normal)
+    # Step 3: Isolated visual inspection (annotated image if flagged & marked; clean unmarked image if normal, OOD, or nothing marked)
     if agent.report:
         look.append({'role': 'system', 'content': R.SYSTEM})
         if pictures:
@@ -132,7 +159,7 @@ def run_triage_first(agent, case, on_turn=None):
     follow_content = [{'type': 'image', 'image': picture} for picture in pictures.values()] if (pictures and shown) else []
     if agent.report:
         told = [R.NOTHING % name if not marks[name] else R.shown(by_name[name], answers[name]) if name in pictures else R.unshown(by_name[name], answers[name]) for name in marks]
-        follow_text = ' '.join(told + [R.again(seen, bool(told))])
+        follow_text = ' '.join(told + [triage_notes(seen, bool(pictures))])
     elif pictures and shown:
         follow_text = MARKED % '; '.join('%s (%s)' % (name, by_name[name].legend()) for name in pictures) + ' Weigh both and call submit_decision.'
     else:
@@ -154,8 +181,8 @@ def run_triage_first(agent, case, on_turn=None):
                 decision = check_decision(c['arguments'], agent.findings)
                 done, tried = decision is not None or tried or not agent.second_try, True
                 reply = {'status': 'received'} if done else {'error': AGAIN % fault(c['arguments'], agent.findings)}
-            elif tool is not None and named(c) and c['name'] in answers:
-                reply = answers[c['name']]
+            elif tool is not None and named(c):
+                reply = run_marker(tool) if tool.first else run_classifier(tool)
             else:
                 reply = refused(c, [s['function']['name'] for s in schemas])
             messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
@@ -172,7 +199,7 @@ def run_triage_first(agent, case, on_turn=None):
         result['pictures'] = pictures
     if agent.report:
         result.update(seen=seen, called=getattr(agent.llm, 'called', 'The model'))
-        result['report'] = R.checked(say([{'type': 'text', 'text': R.ask(result)}], messages), result, agent.signs, agent.mild)
+        result['report'] = R.checked(say([{'type': 'text', 'text': R.ask(result)}], messages[:decision_start], messages[decision_start:]), result, agent.signs, agent.mild)
         ordered = messages[:decision_start] + look[:-2] + messages[decision_start:] + look[-2:]
     else:
         ordered = messages

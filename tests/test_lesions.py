@@ -205,12 +205,91 @@ def test_the_pretrained_binary_card_collapses_background_and_respects_triage_fir
     assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'submit_decision']
     assert 'marks' not in normal and 'pictures' not in normal and normal['action'] == 'report' and normal['findings_present'] == []
 
-    # triage-first: positive or uncertain eye runs classifier FIRST, then invokes binary lesion localizer SECOND, then submit_decision
+    # Policy A triage-first: positive or uncertain eye runs classifier FIRST, then invokes binary lesion localizer SECOND, then submit_decision
     bright = Image.fromarray(np.full((900, 1200, 3), 240, dtype=np.uint8))
     flagged = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(bright, case_id='flagged')
     assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'mark_retinal_lesions', 'submit_decision']
     assert len(flagged['marks']['mark_retinal_lesions']) == 1 and flagged['pictures']['mark_retinal_lesions'] is not None
     assert flagged['action'] == 'report' and flagged['findings_present'] == ['diabetic retinopathy, moderate or worse']
+
+
+def test_triage_first_policy_a_skips_ood_and_fixes_stage_record_and_recovery():
+    from medgemma_tools import ClassifierTool
+    from medgemma_tools.display import conversation, stage
+    from medgemma_tools.known import Known
+    from medgemma_tools.llm import ScriptedLLM
+
+    marker_calls = []
+
+    def predict_marks(image):
+        marker_calls.append(1)
+        m = np.zeros((1, 8, 8))
+        m[0, 2:4, 2:4] = 0.9
+        return m
+
+    marker = SegmentationTool(predict_marks, 'mark_retinal_lesions', 'Marks lesions.', ['suspicious lesion'], modality='colour fundus photograph')
+
+    class FeatureClassifier:
+        def __call__(self, image):
+            return [float(np.asarray(image).mean() / 255.0)]
+
+        def look(self, image):
+            v = float(np.asarray(image).mean() / 255.0)
+            # v == 0.0 -> orthogonal direction [0, 1] (OOD); otherwise [1, 0] (in-distribution)
+            feat = np.array([0.0, 1.0] if v < 0.05 else [1.0, 0.0], dtype=np.float32)
+            return [v], feat
+
+    clf = ClassifierTool(FeatureClassifier(), 'classify_dr', 'Reads retina.', ['dr'], modality='colour fundus photograph')
+    clf.set_limits(absent_below=0.3, present_above=0.7)
+    clf.known = Known(points=np.array([[1.0, 0.0]], dtype=np.float32), limit=0.15, people=3, refused=0.01, made_from=clf.made_from(draws=False))
+
+    # 1. OOD (UNLIKE) image MUST skip the segmentator and still be referred by the guard
+    ood_img = Image.new('RGB', (32, 32), (0, 0, 0))
+    ood = Agent(MockLLM(), [clf, marker], report=True, triage_first=True).run(ood_img, case_id='ood')
+    assert [m['name'] for m in ood['messages'] if m['role'] == 'tool'] == ['classify_dr', 'submit_decision']
+    assert marker_calls == [] and 'marks' not in ood and ood['action'] == 'refer' and 'unlike' in ood['why']
+
+    # 2. Normal ('absent') image skips segmentator, run_dataset()/record() does NOT call marker either, and live stage() never claims segmentation runs
+    normal_img = Image.new('RGB', (32, 32), (51, 51, 51))       # mean=0.2 -> in-distribution & absent
+    stages_seen = []
+    agent = Agent(MockLLM(), [clf, marker], report=True, triage_first=True)
+    normal = agent.run(normal_img, case_id='norm', on_turn=lambda msgs, raw: stages_seen.append(stage(conversation(dict(messages=msgs, raw=raw)), 'MedGemma', marking=True)))
+    assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_dr', 'submit_decision']
+    assert marker_calls == [] and normal['action'] == 'report' and normal['findings_present'] == []
+    assert not any('segmentation network is marking' in s for s in stages_seen)
+    assert any('Step 2 of 4: MedGemma is looking at the image.' == s for s in stages_seen)
+    # Prompts in triage-first mode must not falsely claim the model looked before the tools spoke
+    all_text = '\n'.join(m['content'] if isinstance(m['content'], str) else ' '.join(c.get('text', '') for c in m['content']) for m in normal['messages'])
+    assert 'You have looked at the image before' not in all_text and 'Before any tool spoke' not in all_text
+    # record() / run_dataset() must NOT run skipped SegmentationTool
+    records = agent.run_dataset([{'id': 'norm-ds', 'image': normal_img}])
+    assert len(records) == 1 and marker_calls == []
+
+    # 3. Uncertain ('refer') in-distribution image DOES trigger segmentator
+    uncertain_img = Image.new('RGB', (32, 32), (128, 128, 128))  # mean=0.5 -> in-distribution & refer
+    uncertain = agent.run(uncertain_img, case_id='unc')
+    assert [m['name'] for m in uncertain['messages'] if m['role'] == 'tool'] == ['classify_dr', 'mark_retinal_lesions', 'submit_decision']
+    assert len(marker_calls) == 1 and uncertain['action'] == 'refer'
+
+    # 4. Uncalibrated classifier (verdict None), in-distribution -> triggers segmentator
+    uncal = ClassifierTool(lambda image: [0.5], 'classify_dr', 'Reads retina.', ['dr'], modality='colour fundus photograph')
+    marker_calls.clear()
+    with pytest.warns(UserWarning, match='no limits'):
+        uncal_res = Agent(MockLLM(), [uncal, marker], report=False, triage_first=True).run(normal_img, case_id='uncal')
+    assert [m['name'] for m in uncal_res['messages'] if m['role'] == 'tool'] == ['classify_dr', 'mark_retinal_lesions', 'submit_decision']
+    assert len(marker_calls) == 1
+
+    # 5. Step 4 recovery: if LLM misses classifier call in Step 1's 2 turns, Step 4 still runs it cleanly instead of dead-ending in OTHER_CASE
+    scripted = ScriptedLLM([
+        {'content': 'thinking...', 'tool_calls': []},
+        {'content': 'still thinking...', 'tool_calls': []},
+        {'content': '', 'tool_calls': [{'name': 'classify_dr', 'arguments': {'case_id': 'recover'}}]},
+        {'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': {'action': 'final_diagnosis', 'findings_present': [], 'findings_absent': ['dr'], 'reason': 'ok'}}]},
+    ])
+    marker_calls.clear()
+    rec = Agent(scripted, [clf, marker], report=False, triage_first=True, max_turns=6).run(normal_img, case_id='recover')
+    assert [m['name'] for m in rec['messages'] if m['role'] == 'tool'] == ['classify_dr', 'submit_decision']
+    assert rec['action'] == 'report' and rec['findings_present'] == [] and marker_calls == []
 
 
 def test_the_marks_come_before_the_classifier(folder):
