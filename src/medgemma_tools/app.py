@@ -173,7 +173,7 @@ def tools_of(card):
     a tool that reads another field of a case than its image (the page of the app gives it nothing else)."""
     from .agent import Agent
     from .cards import tool_from_card
-    tool = tool_from_card(card)
+    tool = tool_from_card(card, show_limits=False)               # MedGemma decides without them; the guard checks its decision against them
     if getattr(tool, 'first', False):
         raise ValueError("%s marks lesions, and the app needs the card of a classifier: its findings and limits decide what goes out. A card named %s "
                          "beside the classifier's is taken in by itself." % (tool.name, MARKS))

@@ -108,6 +108,14 @@ def test_calibrate_run_evaluate_score_compare(project, capsys):
     assert 'guarded  differs in   0 of 8 cases' in out[2] and 'rule     differs in   0 of 8 cases' in out[0]
 
 
+def test_the_model_decides_without_the_limits_in_the_triage_first_order(project):
+    from types import SimpleNamespace
+
+    from medgemma_tools.cli import make_agent
+    how = dict(tool=[project['card']], llm='mock', blind=False, report=None, require_validated=False, second_try=False, hide_limits=False)
+    assert [make_agent(SimpleNamespace(**how, triage_first=one)).tools[0].show_limits for one in (True, False)] == [False, True]
+
+
 def test_one_empty_cell_does_not_make_the_table_forget_who_the_others_are(project, capsys):
     with open(project['validation'], newline='', encoding='utf-8') as f:
         rows = list(csv.DictReader(f))

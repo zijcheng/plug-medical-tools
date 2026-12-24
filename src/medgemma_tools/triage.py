@@ -6,12 +6,14 @@ The look at the image is kept apart from the numbers because a result in the pro
 arXiv:2509.13234, which proposes no such pipeline either).
 
 Order of a case:
-    1. Classifier FIRST (triage): Bayesian probability mean, 95% credible interval (CI), variance, OOD check, validated rule verdict.
+    1. Classifier FIRST (triage): Bayesian probability mean, 95% credible interval (CI), variance, OOD check.
+       In the app and with `--triage-first` the model is told neither the validated limits nor the verdict of their rule (show_limits=False).
     2. Model-decided lesion localization SECOND (NO hardcoded threshold): MedGemma inspects the image and classifier output
        and decides itself whether to call the lesion localizer or skip it.
     3. Visual inspection in an isolated conversation (no classifier numbers shown): annotated image if localized; clean image if skipped.
     4. Final synthesis & decision (`submit_decision`) weighing visual findings against classifier mean & 95% CI.
-    5. Calibrated Bayesian safety guard (report vs. refer to a doctor) + structured clinical report.
+    5. Calibrated Bayesian safety guard: the validated limits check the model's decision, and can only send a case to a doctor.
+       Then the structured clinical report.
 """
 import json
 
@@ -37,6 +39,7 @@ CHOOSE_DECIDE = (
 )
 WEIGH_NOW = 'Weigh the tool results and the image, then call submit_decision.'
 WEIGH_BOTH = ' Weigh both and call submit_decision.'
+ONLY_FINDINGS = ' The two lists of a final diagnosis take only %s. A marked place is no finding: say in the reason what you see there.'
 
 
 def triage_notes(seen, marked=False):
@@ -53,7 +56,7 @@ def triage_notes(seen, marked=False):
 def words():
     """all that this order tells the model besides what agent.py and report.py say: results made with other words are not the same run"""
     one = [dict(sign='s', place='p', clear=clear) for clear in (True, False)]
-    return [TRIAGE_SYSTEM, TRIAGE, CALL_FIRST, CHOOSE_LOCALIZE, CHOOSE_DECIDE, WEIGH_NOW, WEIGH_BOTH] + [
+    return [TRIAGE_SYSTEM, TRIAGE, CALL_FIRST, CHOOSE_LOCALIZE, CHOOSE_DECIDE, WEIGH_NOW, WEIGH_BOTH, ONLY_FINDINGS] + [
         triage_notes(seen, marked) for seen in (None, [], one) for marked in (False, True)]
 
 
@@ -175,6 +178,8 @@ def run_triage_first(agent, case, on_turn=None):
     if agent.report:
         told = [R.NOTHING % name if not marks[name] else R.shown(by_name[name], answers[name]) if name in pictures else R.unshown(by_name[name], answers[name]) for name in marks]
         follow_text = ' '.join(told + [triage_notes(seen, bool(pictures))])
+        if marks:                                                # it has read of a 'suspicious lesion' from a tool, and would put that into a list
+            follow_text += ONLY_FINDINGS % R.listed(['"%s"' % f for f in agent.findings])
     elif mark_names:
         follow_text = CHOOSE_DECIDE % R.listed(mark_names)
     else:

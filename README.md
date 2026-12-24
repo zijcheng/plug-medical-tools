@@ -114,6 +114,9 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\medgemma-tools"
 3. **MedGemma weighs both**, with the image still in front of it.
 4. **It writes [the report](#the-report)**: what it saw, what was measured, and what follows from both.
 
+In the app MedGemma is told the probability and its interval, but neither the limits nor their verdict: the decision is its own, and
+the limits only check it.
+
 A fixed rule has the last word. A result goes out only when the whole interval lies on one side of limits that were set on
 validation cases, and when MedGemma agrees. Otherwise a doctor reads the image. MedGemma can send an image to a doctor, never keep
 it from one. On a Mac with an M3 chip a practice picture takes about two minutes, on a PC with four processors and no graphics

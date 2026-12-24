@@ -67,6 +67,9 @@ NO_CASE, ANOTHER = 'no case that could be read', 'another'                      
 
 # What it is told about a decision that is not well formed, where it has a second try: what is wrong, never which list is the right one
 AGAIN = 'This is no decision: %s. Put every finding into exactly one of the two lists, findings_present or findings_absent, and call submit_decision again.'
+# ... and where a list names something else: a small model that was told only that a marked lesion is no finding handed in the same lists again
+# (MedGemma 2 E4B, 2026-12-24)
+ONLY = 'the lists take only %s; anything else, such as a marked lesion, goes into the reason and into neither list'
 
 
 def check_decision(arguments, names):
@@ -91,7 +94,8 @@ def fault(arguments, names):
     present, absent = (arguments.get(k) if isinstance(arguments.get(k), list) else [] for k in ('findings_present', 'findings_absent'))
     said = ['"%s" stands in both lists' % f for f in names if f in present and f in absent]
     said += ['"%s" stands in neither list' % f for f in names if f not in present and f not in absent]
-    said += ['"%s" is no finding of the tools' % (f,) for f in present + absent if f not in names]
+    others = ['"%s" is no finding of the tools' % (f,) for f in present + absent if f not in names]
+    said += others + ([ONLY % R.listed(['"%s"' % f for f in names])] if others else [])
     return '; '.join(said) or 'the lists hold the names of findings'
 
 
@@ -410,7 +414,7 @@ class Agent:
         """a short name of everything a decision depends on besides the case: instructions, tools, limits, model settings"""
         llm = self.llm.describe() if hasattr(self.llm, 'describe') else type(self.llm).__name__
         what = [self.system, DECISION, NO_CALL, self.see_image, self.require_validated, self.max_turns, self.hand_back_reasoning,
-                [t.describe() for t in self.tools], llm] + ([AGAIN] if self.second_try else [])       # without them the name stays what it was
+                [t.describe() for t in self.tools], llm] + ([AGAIN, ONLY] if self.second_try else [])       # without them the name stays what it was
         what += [R.SYSTEM, R.LOOK, R.REPORT, R.again([]), R.again(None)] if self.report else []
         what += [R.LIST_NOW] if self.report and self.second_try else []
         what += [NO_TOOL, OTHER_CASE, NO_CASE, ANOTHER]
@@ -418,7 +422,7 @@ class Agent:
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
         if self.triage_first and self.first:
             from .triage import words
-            what += ['triage_first_v3'] + words()
+            what += ['triage_first_v4'] + words()
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):

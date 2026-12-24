@@ -7,7 +7,7 @@ import pytest
 
 from helpers import SURE_HEALTHY, SURE_ILL, UNSURE, call, decision, limits_for, toy_tool
 from medgemma_tools import Agent, ClassifierTool, MedicalTool, MockLLM
-from medgemma_tools.agent import check_decision, guard
+from medgemma_tools.agent import ONLY, check_decision, guard
 from medgemma_tools.llm import ScriptedLLM
 
 LOOK = call('classify', case_id='7')
@@ -64,8 +64,8 @@ def test_a_malformed_decision_is_no_decision(wrong):
     (decision('report', ['DR'], ['DR']), '"DR" stands in both lists'),
     (decision('report', [], []), '"DR" stands in neither list'),
     (call('submit_decision', action='final_diagnosis', findings_present='DR', findings_absent=[], reason='r'), '"DR" stands in neither list'),
-    (decision('report', ['glaucoma'], ['DR']), '"glaucoma" is no finding of the tools'),
-    (decision('report', ['DR', 7]), '"7" is no finding of the tools'),
+    (decision('report', ['glaucoma'], ['DR']), '"glaucoma" is no finding of the tools; ' + ONLY % '"DR"'),
+    (decision('report', ['DR', 7]), '"7" is no finding of the tools; ' + ONLY % '"DR"'),
     (decision('approve', ['DR']), 'the action is one of final_diagnosis, doctor_reads'),
     ({'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': None}]}, 'the action is one of final_diagnosis, doctor_reads'),
 ])
