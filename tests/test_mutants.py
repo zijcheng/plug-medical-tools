@@ -90,7 +90,7 @@ MUTANTS = [
     ('tool.py', "        with open(path, encoding='utf-8') as f:", '        with open(path) as f:', ASCII_SYSTEM, "limits read in the system's own encoding"),
     ('cli.py', "            stream.reconfigure(errors='backslashreplace')", '            pass', ASCII_SYSTEM, 'a name the console cannot show stops the command'),
     # the result card
-    ('display.py', "e(f['finding']), e(WORDS.get(f.get('verdict'), 'No limits')), f['probability']", "f['finding'], e(WORDS.get(f.get('verdict'), 'No limits')), f['probability']", 'test_display.py', 'a name is written into the page as it comes'),
+    ('display.py', "e(f['finding']), e(WORDS.get(f.get('decided', f.get('verdict')), 'No limits')), f['probability']", "f['finding'], e(WORDS.get(f.get('decided', f.get('verdict')), 'No limits')), f['probability']", 'test_display.py', 'a name is written into the page as it comes'),
     ('display.py', "<p>The model: %s</p>' % e(result['model']['reason'])", "<p>The model: %s</p>' % result['model']['reason']", 'test_display.py', "the model's words are written into the page as they come"),
     ('display.py', "'light': {'bg': '#ffffff', 'label': '#000000', 'label2': 'rgba(60, 60, 67, 0.73)'", "'light': {'bg': '#ffffff', 'label': '#000000', 'label2': 'rgba(60, 60, 67, 0.5)'", 'test_display.py', 'secondary text too faint to read'),
     ('display.py', "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(f['probability']))", "parts.append('<div class=\"mgt-dot\" style=\"left: %s\"></div>' % percent(1 - f['probability']))", 'test_display.py', 'the probability drawn at the wrong end'),
@@ -344,7 +344,7 @@ MUTANTS = [
     ('cli.py', 'a.key, a.online, a.public_url)\n    except NoTunnel', 'a.key, a.online)\n    except NoTunnel', 'test_phone.py', '--public-url does nothing'),
     ('../../examples/fundus/fundus.py', "    square.save(buffer, 'JPEG', quality=95)", "    square.save(buffer, 'PNG')", 'test_fundus.py', 'photographs are read that were not stored as those of the validation'),
     ('../../examples/fundus/fundus.py', '.resize((256, 256), Image.LANCZOS)', '.resize((256, 256), Image.BILINEAR)', 'test_fundus.py', 'photographs are made smaller by another filter than those of the validation'),
-    ('agent.py', '                                     R.unexplained(seen, verdicts, self.mild))', '                                     ())', 'test_report.py', 'what the model saw before the number does not count once it gives in to the number'),
+    ('agent.py', 'strange, R.unexplained(seen, verdicts, self.mild))', 'strange, ())', 'test_report.py', 'what the model saw before the number does not count once it gives in to the number'),
     ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['sign'] not in mild]", 'test_report.py', 'a lesion it was not sure of sends a case to a doctor'),
     ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['clear']]", 'test_report.py', 'a few microaneurysms send every case to a doctor'),
     ('agent.py', "modality, ' '.join(told + [R.again(seen, bool(told))]))", "modality, ' '.join(told + [R.again([], bool(told))]))", 'test_report.py', 'the model decides without its own notes'),
