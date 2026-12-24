@@ -416,7 +416,9 @@ class Agent:
         what += [NO_TOOL, OTHER_CASE, NO_CASE, ANOTHER]
         what += [self.llm.AFTER_A_TOOL] if self.first and self.report and hasattr(self.llm, 'AFTER_A_TOOL') else []      # its turns in words follow a tool's answer there
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
-        what += ['triage_first_v2'] if self.triage_first and self.first else []
+        if self.triage_first and self.first:
+            from .triage import words
+            what += ['triage_first_v2'] + words()
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):
