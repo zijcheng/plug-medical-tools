@@ -285,7 +285,7 @@ def serve(home, owner=None, browser=True, engine=Engine):
                     if process is None:
                         return 'This is the newest version.', None
                     updating.append(process)
-            return 'A newer version is there. It is being installed, and opens in a new tab in about half a minute. This one can be closed.', None
+            return 'A newer version is there. It is being installed, which takes about half a minute. This page then shows it.', None, True
         cases.also.update(stop=end, update=renew)
 
         def read_them():

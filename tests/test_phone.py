@@ -626,7 +626,8 @@ const said = {textContent: ''}, went = [], out = [];
 const button = {dataset: {go: '/key/update'}};
 let answer;
 globalThis.said = said;
-globalThis.document = {querySelectorAll: () => [button]};
+globalThis.document = {querySelectorAll: () => [button], body: {textContent: ''}};
+globalThis.sessionStorage = {getItem: () => null, setItem: () => {}, removeItem: () => {}};
 globalThis.location = {assign: where => went.push(where)};
 globalThis.fetch = async (where, how) => { went.push(how.method + ' ' + where); if (!answer) throw new TypeError('Load failed'); return answer; };
 SCRIPT
@@ -651,6 +652,57 @@ def test_a_button_goes_where_the_server_says_or_shows_what_it_says(tmp_path):
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == [['One moment ...', 'PUT /key/update, /key/case/1'], ['This is the newest version.', 'PUT /key/update'],
                                        ['There is no answer. Is the program still running?', 'PUT /key/update']]
+
+
+UPDATES = """
+const [mine, before, status, pages] = CASE;                                                  // pages: what the server shows, one after the other; null: no answer
+const said = {textContent: ''}, log = [], kept = before ? {before} : {};
+const button = {dataset: {go: '/key/update'}, textContent: 'Update'}, pick = {textContent: 'Choose the image'};
+let now = 0;
+Date.now = () => now;
+globalThis.said = said;
+globalThis.setTimeout = (go, ms) => { now += ms; if (pages.length) setImmediate(go); };       // no more pages: the time stands still
+globalThis.document = {querySelectorAll: what => what === 'button' ? [pick, button] : [button], body: {textContent: mine}};
+globalThis.sessionStorage = {getItem: k => kept[k] || null, setItem: (k, v) => { kept[k] = v; }, removeItem: k => { delete kept[k]; }};
+globalThis.location = {href: '/key/', reload: () => log.push('drawn anew')};
+globalThis.fetch = async (where, how) => {
+  if (how) return {status, headers: {get: () => null}, text: async () => 'The words of the server.'};
+  const page = pages.length > 1 && pages[0] === 'LATE' && now < 200000 ? null : pages[0] === 'LATE' ? (pages.shift(), pages.shift()) : pages.shift();
+  if (!page) throw new TypeError('Load failed');
+  return {ok: true, text: async () => page};
+};
+process.on('exit', () => console.log(JSON.stringify([said.textContent, log, kept.before || null, button.textContent, !!pick.disabled])));
+{ SCRIPT }
+if (status) button.onclick();
+"""
+OLD, NEW, NEWER = ('Version %s of 2026-12-24.' % commit for commit in ('aaaaaaa', 'bbbbbbb', 'ccccccc'))
+
+
+@pytest.mark.parametrize('case, expected', [
+    # the server goes away and comes back as the next version: the page waits, and is drawn anew
+    ([OLD, None, 202, [OLD, OLD, None, None, NEW]], ['The words of the server.', ['drawn anew'], OLD[:-1], 'Updating ...', True]),
+    # it comes back as the same version, whose foot says why
+    ([OLD, None, 202, [OLD, None, OLD + ' No space left.']], ['The words of the server.', ['drawn anew'], OLD[:-1], 'Updating ...', True]),
+    # a page older than the server does not take the version that is about to go for the new one
+    ([OLD, None, 202, [NEW, NEW, None]], ['The words of the server.', [], None, 'Updating ...', True]),
+    ([OLD, None, 202, [NEW, NEW, None, NEWER]], ['The words of the server.', ['drawn anew'], NEW[:-1], 'Updating ...', True]),
+    # there is nothing newer, but this page was drawn before the last update
+    ([OLD, None, 200, [NEW]], ['The words of the server.', ['drawn anew'], OLD[:-1], 'Update', False]),
+    ([NEW, None, 200, [NEW]], ['The words of the server.', [], None, 'Update', False]),
+    # it takes long: said, the buttons are given back, and the page still waits
+    ([OLD, None, 202, [OLD, 'LATE', OLD]], ['The update is taking longer than usual. This page keeps waiting for it. If nothing comes, click the icon of the app.', [], None, 'Update', False]),
+    # what the page says once it is drawn anew
+    ([NEW, OLD[:-1], 0, []], ['Updated. This is now version bbbbbbb of 2026-12-24.', [], None, 'Update', False]),
+    ([OLD, OLD[:-1], 0, []], ['The update did not go through. The foot of this page says why.', [], None, 'Update', False])])
+def test_the_page_follows_an_update_to_its_end(tmp_path, case, expected):
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('node is not installed: the script of the page is not run')
+    script = PRESS.split('<script>')[1].split('</script>')[0]
+    (tmp_path / 'page.js').write_text(UPDATES.replace('CASE', json.dumps(case)).replace('SCRIPT', script), encoding='utf-8')
+    done = subprocess.run([node, str(tmp_path / 'page.js')], capture_output=True, text=True, encoding='utf-8', timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == expected
 
 
 # ------------------------------------------------------------------ the page that waits, run as a browser would

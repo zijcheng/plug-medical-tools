@@ -65,13 +65,44 @@ document.ondrop = drag => { drag.preventDefault(); file.files = drag.dataTransfe
 # Pictures to try. A button asks the server to read a picture it has; nothing is sent but the press
 TRY = '<div class="mgt-finding"><div class="mgt-note">No image at hand? Try one of these:</div><div class="mgt-tries">%s</div></div>'
 
-# What a button with data-go does: the server does what stands there, and says where to go or what to say. It stands behind PICK
+# What a button with data-go does: the server does what stands there, and says where to go or what to say. It stands behind PICK.
+# 202: an update has begun, which ends this server and starts the next one at the same address. The page waits for that one and is
+# drawn anew, or it would go on showing the version before. So is a page left open since an earlier update.
 PRESS = """<script>
+const version = text => (/Version \\w+ of [\\d-]+/.exec(text) || ['a version without a number'])[0], mine = version(document.body.textContent);
+const drawn = async () => { const page = await fetch(location.href); if (!page.ok) throw ''; return page.text(); };
+const anew = was => { sessionStorage.setItem('before', was); location.reload(); };
+const before = sessionStorage.getItem('before');
+sessionStorage.removeItem('before');
+if (before) said.textContent = before === mine ? 'The update did not go through. The foot of this page says why.' : 'Updated. This is now ' + mine.replace('V', 'v') + '.';
+async function follow(button) {
+  const all = document.querySelectorAll('button'), name = button.textContent, began = Date.now(), first = await drawn().catch(() => '');
+  for (const one of all) one.disabled = true;        // an image sent now would be lost
+  button.textContent = 'Updating ...';
+  for (let late = false; ; ) {
+    await new Promise(go => setTimeout(go, 2000));
+    try {
+      const now = await drawn();
+      if (first ? now !== first : version(now) !== mine) return anew(first ? version(first) : mine);        // the same version with another foot: it says what went wrong
+    } catch (between_the_two) {}
+    if (late || Date.now() - began < 180000) continue;
+    late = true;
+    for (const one of all) one.disabled = false;
+    button.textContent = name;
+    said.textContent = 'The update is taking longer than usual. This page keeps waiting for it. If nothing comes, click the icon of the app.';
+  }
+}
 for (const button of document.querySelectorAll('[data-go]')) button.onclick = async () => {
   said.textContent = 'One moment ...';
   try {
     const answer = await fetch(button.dataset.go, {method: 'PUT'}), there = answer.headers.get('Location');
-    if (there) location.assign(there); else said.textContent = await answer.text();
+    if (there) return location.assign(there);
+    said.textContent = await answer.text();
+    if (answer.status === 202) follow(button);
+    else if (/\\/update$/.test(button.dataset.go)) {
+      const now = await drawn().catch(() => '');
+      if (now && version(now) !== mine) anew(mine);
+    }
   } catch (no_connection) { said.textContent = 'There is no answer. Is the program still running?'; }
 };
 </script>"""

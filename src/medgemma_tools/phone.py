@@ -85,7 +85,9 @@ class Cases:
         self.cases, self.waiting, self.lock, self.opening, self.way = {}, queue.Queue(), threading.Lock(), threading.Lock(), way_of(agent, through, keep)
         self.what, self.called = ', '.join(sorted({t.modality for t in agent.tools})), getattr(agent.llm, 'called', 'The model')
         self.foot, self.starting = list(foot), None                              # starting: said on the page of a case for as long as the model is not there yet
-        self.also = {}                                                           # {name: function}: the further buttons, PUT /<key>/<name>. It returns (what to say, the page to go to or None)
+        # {name: function}: the further buttons, PUT /<key>/<name>. It returns (what to say, the page to go to or None), and True behind
+        # them if an update has begun that replaces this server: the page then waits for the next one
+        self.also = {}
         self.examples = [(name, as_data(open_image(data)), 'example/%d' % n) for n, (name, data) in enumerate(examples)]
         for (_, data), (_, _, button) in zip(examples, self.examples):
             self.also[button] = lambda data=data: ('The image is here.', '/%s/case/%s' % (self.key, self.put_image(data)))
@@ -222,8 +224,8 @@ def handler(cases):
         def do_PUT(self):
             button = cases.also.get(self.where()[len(home) + 1:]) if self.where().startswith(home + '/') else None
             if button is not None:                                               # it brings no image
-                text, there = button()
-                return self.answer(201 if there else 200, text, **({'Location': there} if there else {}))
+                text, there, *replaced = button()
+                return self.answer(201 if there else 202 if any(replaced) else 200, text, **({'Location': there} if there else {}))
             if self.where() != home + '/':
                 return self.answer(404, 'Not found.')
             size = self.headers.get('Content-Length', '')
