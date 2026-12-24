@@ -390,40 +390,32 @@ STAGES = ('%s is looking at the image', 'The classifier is reading the image', '
 # ... of an agent with a tool that marks lesions
 STAGES_MARKING = ('The segmentation network is marking where lesions may be', '%s is looking at the marked places', 'The classifier is reading the image',
                   '%s is weighing what it saw against the classifier', '%s is writing the report')
-STAGES_TRIAGE = ('The classifier is reading the image', 'The segmentation network is marking suspicious regions',
-                 '%s is looking at the marked places', '%s is weighing what it saw against the classifier', '%s is writing the report')
+STAGES_TRIAGE = ('The classifier is reading the image', '%s is looking at the image',
+                 'The segmentation network is marking suspicious regions',
+                 '%s is weighing what it saw against the classifier', '%s is writing the report')
 STAGES_TRIAGE_SKIP = ('The classifier is reading the image', '%s is looking at the image',
                       '%s is weighing what it saw against the classifier', '%s is writing the report')
-
-
-def _triage_skipped(steps, marks, done):
-    """True in triage-first mode once the classifier answered and the model chose to skip localization."""
-    if marks or 'mark' in done or 'answer' not in done:
-        return False
-    answered_at = next((i for i, s in enumerate(steps) if s['who'] == 'tool' and s['name'] != 'submit_decision'
-                        and isinstance(s['answer'], dict) and 'marked' not in s['answer'] and 'error' not in s['answer']), len(steps))
-    after = steps[answered_at + 1:]
-    return any(s.get('does') == 'write' or (s['who'] == 'agent' and R.LOOK.split('%')[0] in s['text']) for s in after)
 
 
 def stage(steps, called='The model', marking=False):
     """Where an agent that writes reports is, from what was said so far: 'Step 2 of 4: ...'. marking: one of its tools marks lesions,
     which is one step more, the first"""
     marks = {s['name'] for s in steps if s['who'] == 'tool' and isinstance(s['answer'], dict) and 'marked' in s['answer']}
-    done = {s.get('does') for s in steps} | {'answer' for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision' and s['name'] not in marks
-                                             and not (isinstance(s['answer'], dict) and 'error' in s['answer'])}       # "call the other tool first" is no answer
+    answered_clf = {s['name'] for s in steps if s['who'] == 'tool' and s['name'] != 'submit_decision' and s['name'] not in marks
+                    and not (isinstance(s['answer'], dict) and 'error' in s['answer'])}
+    done = {s.get('does') for s in steps} | ({'answer'} if answered_clf else set())       # "call the other tool first" is no answer
     if steps and steps[-1]['who'] == 'agent' and steps[-1]['text'].startswith(R.LIST_NOW.split('\n')[0]):
         done.discard('look')                                                     # asked for the list its look ended without: it is still looking
-    triage = marking and any(s.get('does') == 'ask' for s in steps) and (
-        next((i for i, s in enumerate(steps) if s.get('does') == 'ask'), 999) < next((i for i, s in enumerate(steps) if s.get('does') in ('mark', 'look')), 999))
+    triage = marking and any(s['who'] == 'agent' and 'first to triage the case.' in s['text'] for s in steps)
     if triage:
-        if _triage_skipped(steps, marks, done):
-            n = 3 if 'decide' in done else 2 if 'look' in done else 1
-            return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE_SKIP), STAGES_TRIAGE_SKIP[n] % called if '%s' in STAGES_TRIAGE_SKIP[n] else STAGES_TRIAGE_SKIP[n])
-        if 'answer' in done and not marks and 'mark' not in done and 'look' not in done and 'decide' not in done:
-            return 'Step 2 of %d: %s is deciding whether to run lesion localization.' % (len(STAGES_TRIAGE), called)
-        n = 4 if 'decide' in done else 3 if 'look' in done else 2 if marks else 1 if 'answer' in done else 0
-        return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE), STAGES_TRIAGE[n] % called if '%s' in STAGES_TRIAGE[n] else STAGES_TRIAGE[n])
+        calling_mark = bool(marks) or 'mark' in done or (
+            'look' in done and any(c['name'] != 'submit_decision' and c['name'] not in answered_clf
+                                   for s in steps if s['who'] == 'model' for c in s.get('calls') or []))
+        if calling_mark:
+            n = 4 if 'decide' in done else 3 if marks else 2
+            return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE), STAGES_TRIAGE[n] % called if '%s' in STAGES_TRIAGE[n] else STAGES_TRIAGE[n])
+        n = 3 if 'decide' in done else 2 if 'look' in done else 1 if 'answer' in done else 0
+        return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE_SKIP), STAGES_TRIAGE_SKIP[n] % called if '%s' in STAGES_TRIAGE_SKIP[n] else STAGES_TRIAGE_SKIP[n])
     n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0
     stages = STAGES_MARKING if marking else STAGES
     n = n + 1 if marking and (n or marks) else n

@@ -199,12 +199,11 @@ def test_the_pretrained_binary_card_collapses_background_and_respects_triage_fir
     read = marker.read({'id': '1', 'image': photograph()})
     assert len(read['marks']) == 1 and read['marks'][0]['kind'] == 'suspicious lesion' and read['marks'][0]['probability'] > 0.9
 
-    # triage-first (model-decided): when the model skips localization (replies with no tool call in Step 2), the localizer is never called
+    # triage-first (model-decided): when the model skips localization (calls submit_decision directly after clean look), the localizer is never called
     from medgemma_tools.llm import ScriptedLLM
     classifier = brightness_tool(name='classify_diabetic_retinopathy', finding='diabetic retinopathy, moderate or worse', limits=(0.5, 0.71), modality='colour fundus photograph')
     skip_llm = ScriptedLLM([
         {'content': '', 'tool_calls': [{'name': 'classify_diabetic_retinopathy', 'arguments': {'case_id': 'normal'}}]},
-        {'content': 'The image looks normal; localization is not needed.', 'tool_calls': []},
         {'content': 'Healthy retina.\nLESION: none', 'tool_calls': []},
         {'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': {'action': 'final_diagnosis', 'findings_present': [], 'findings_absent': ['diabetic retinopathy, moderate or worse'], 'reason': 'Normal.'}}]},
         {'content': 'FINDINGS: None.\nMEASURED: Low.\nASSESSMENT: Absent.', 'tool_calls': []},
@@ -213,7 +212,7 @@ def test_the_pretrained_binary_card_collapses_background_and_respects_triage_fir
     assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'submit_decision']
     assert 'marks' not in normal and 'pictures' not in normal and normal['action'] == 'report' and normal['findings_present'] == []
 
-    # triage-first (model-decided): when the model chooses to call the localizer, classifier runs FIRST, localizer SECOND, then submit_decision
+    # triage-first (model-decided): when the model chooses to call the localizer, classifier runs FIRST, clean look SECOND, localizer THIRD, then submit_decision
     bright = Image.fromarray(np.full((900, 1200, 3), 240, dtype=np.uint8))
     flagged = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(bright, case_id='flagged')
     assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'mark_retinal_lesions', 'submit_decision']
@@ -243,7 +242,6 @@ def test_triage_first_model_decides_localization_without_hardcoded_threshold():
     stages_seen = []
     skip_borderline = ScriptedLLM([
         {'content': '', 'tool_calls': [{'name': 'classify_dr', 'arguments': {'case_id': 'border'}}]},
-        {'content': 'Low probability and clean fundus; skipping localization.', 'tool_calls': []},
         {'content': 'No lesions visible.\nLESION: none', 'tool_calls': []},
         {'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': {'action': 'doctor_reads', 'findings_present': [], 'findings_absent': [], 'reason': 'Borderline.'}}]},
         {'content': 'FINDINGS: None.\nMEASURED: Low.\nASSESSMENT: Refer.', 'tool_calls': []},
@@ -252,8 +250,8 @@ def test_triage_first_model_decides_localization_without_hardcoded_threshold():
     res = agent.run(borderline_img, case_id='border', on_turn=lambda msgs, raw: stages_seen.append(stage(conversation(dict(messages=msgs, raw=raw)), 'MedGemma', marking=True)))
     assert [m['name'] for m in res['messages'] if m['role'] == 'tool'] == ['classify_dr', 'submit_decision']
     assert marker_calls == [] and 'marks' not in res and res['action'] == 'refer'
-    assert any('deciding whether to run lesion localization' in s for s in stages_seen)
     assert any(s == 'Step 2 of 4: MedGemma is looking at the image.' for s in stages_seen)
+    assert any(s == 'Step 3 of 4: MedGemma is weighing what it saw against the classifier.' for s in stages_seen)
     assert not any('segmentation network is marking' in s for s in stages_seen)
     all_text = '\n'.join(m['content'] if isinstance(m['content'], str) else ' '.join(c.get('text', '') for c in m['content']) for m in res['messages'])
     assert 'You have looked at the image before' not in all_text and 'Before any tool spoke' not in all_text
@@ -261,7 +259,6 @@ def test_triage_first_model_decides_localization_without_hardcoded_threshold():
     # 2. run_dataset() / record() does NOT call skipped SegmentationTool
     skip_ds = ScriptedLLM([
         {'content': '', 'tool_calls': [{'name': 'classify_dr', 'arguments': {'case_id': 'ds1'}}]},
-        {'content': 'Skipping.', 'tool_calls': []},
         {'content': 'Clean.\nLESION: none', 'tool_calls': []},
         {'content': '', 'tool_calls': [{'name': 'submit_decision', 'arguments': {'action': 'final_diagnosis', 'findings_present': [], 'findings_absent': ['dr'], 'reason': 'Absent.'}}]},
         {'content': 'FINDINGS: None.\nMEASURED: Low.\nASSESSMENT: Absent.', 'tool_calls': []},

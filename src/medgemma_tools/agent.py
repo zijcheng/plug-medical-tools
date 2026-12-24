@@ -453,7 +453,7 @@ class Agent:
         what += ['model_decides'] if self.model_decides else []
         if self.triage_first and self.first:
             from .triage import words
-            what += ['triage_first_v4'] + words()
+            what += ['triage_first_v5'] + words()
         return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:10]
 
     def run_dataset(self, cases, out=None):

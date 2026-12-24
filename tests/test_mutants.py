@@ -642,16 +642,15 @@ MUTANTS = [
     ('cards.py', "        how.update({k: made_from[k] for k in ('cut', 'smallest') if k in made_from and k not in card})", '        pass', 'test_segment.py',
      'a card cannot take the limits that were set with a cut chosen on validation images'),
     ('cards.py', "if k in made_from and k not in card})", "if k in made_from})", 'test_segment.py', 'the cut a card names gives way to that of the limits without a word'),
-    # the order of the app: the classifier first, model-decided localization (triage.py)
-    ('triage.py', '            if not calls:                                        # model chose to skip localization\n                break',
-     '            if False:\n                break', 'test_triage.py', 'triage: a model that skips localization is asked again'),
-    ('triage.py', 'if agent.report and verdicts and mark_names:', 'if False:', 'test_triage.py', 'triage: the model is never offered the marking tool'),
+    # the order of the app: the classifier first, clean look second, optional model-decided localization (triage.py)
+    ('triage.py', 'offered_tools = classifiers + list(agent.first)', 'offered_tools = classifiers', 'test_triage.py', 'triage: the model is never offered the marking tool'),
+    ('triage.py', "if mark_names and verdicts:", 'if False:', 'test_triage.py', 'triage: the model is never told it may skip localization'),
     ('triage.py', "str(c['arguments'].get('case_id')) in (case['id'], 'Case ' + case['id'])", "str(c['arguments'].get('case_id')) != ''", 'test_triage.py', "triage: another case's result is accepted"),
     ('triage.py', '            verdicts.update(v)', '            pass', 'test_triage.py', 'triage: the verdict of the rule is lost'),
     ('triage.py', '        if tool.name not in answers:\n            answers[tool.name], v', '        if True:\n            answers[tool.name], v', 'test_triage.py', 'triage: a classifier asked again reads again'),
     ('triage.py', '        if tool.name not in answers:\n            read =', '        if True:\n            read =', 'test_triage.py', 'triage: a marking tool asked again marks again'),
     ('triage.py', "if c['name'] == 'submit_decision' and not (required_names <= set(answers)):", 'if False:', 'test_triage.py', 'triage: a decision before the tools is taken'),
-    ('triage.py', "asked = [{'type': 'image', 'image': picture} for picture in pictures.values()]", 'asked = content[:]', 'test_triage.py', 'triage: the model is told of marks and shown none'),
+    ('triage.py', "marked_images = [{'type': 'image', 'image': pictures[name]} for name in show_now] if shown else []", 'marked_images = []', 'test_triage.py', 'triage: the model is told of marks and shown none'),
     ('triage.py', "look.append({'role': 'system', 'content': R.SYSTEM})", 'look.extend(messages)', 'test_triage.py', 'triage: the look at the image knows the numbers'),
     ('triage.py', 'if seen is None and agent.second_try:', 'if False:', 'test_triage.py', 'triage: a look without a list is not asked for it'),
     ('triage.py', 'tried or not agent.second_try, True', 'True, True', 'test_triage.py', 'triage: a decision that is not well formed gets no second try'),
@@ -661,10 +660,10 @@ MUTANTS = [
     ('triage.py', 'verdicts, seen, marks if marks else None)', 'verdicts, None, marks if marks else None)', 'test_triage.py', 'triage: the guard does not hear what the model saw'),
     ('triage.py', 'if agent.report and not shown:', 'if False:', 'test_triage.py', 'triage: a report on a case without an image'),
     ('triage.py', 'TRIAGE_SYSTEM if agent.report and agent.system is R.WEIGH else agent.system', 'agent.system', 'test_triage.py', 'triage: the model is told that it has looked before'),
-    ('triage.py', 'triage_notes(seen, bool(pictures))', 'triage_notes(None, bool(pictures))', 'test_triage.py', 'triage: the notes are not handed over'),
+    ('triage.py', 'triage_notes(seen, False)', 'triage_notes(None, False)', 'test_triage.py', 'triage: the notes are not handed over'),
     ('triage.py', 'R.checked(say(', "(lambda text, *rest: {'measured': dict(text=text, by='model'), 'assessment': dict(text=text, by='model')})(say(", 'test_triage.py', 'triage: the report goes out unchecked'),
-    ('triage.py', 'R.NOTHING % name if not marks[name] else R.shown', 'R.shown', 'test_triage.py', 'triage: the model does not hear that nothing was marked'),
-    ('triage.py', '        if marks:                                                #', '        if False:                                                #', 'test_triage.py', 'triage: the model is not told that a marked place is no finding'),
+    ('triage.py', 'R.NOTHING % name if not marks[name] else (MARKED', '(MARKED', 'test_triage.py', 'triage: the model does not hear that nothing was marked'),
+    ('triage.py', '            if any(marks[name] for name in fresh_marks):         #', '            if False:         #', 'test_triage.py', 'triage: the model is not told that a marked place is no finding'),
     ('agent.py', "+ ([ONLY % R.listed(['\"%s\"' % f for f in names])] if others else [])", '', 'test_triage.py', 'a decision that names a mark as a finding is not told what the lists take'),
     ('app.py', 'MODEL), tools, model_decides=True,', 'MODEL), tools, require_validated=True,', 'test_app.py', 'model decides: in the app the limits overrule MedGemma'),
     ('agent.py', '        if self.model_decides:\n            action', '        if False:\n            action', 'test_triage.py', 'model decides: the limits overrule the model all the same'),
@@ -674,7 +673,7 @@ MUTANTS = [
     ('agent.py', "        what += ['model_decides'] if self.model_decides else []\n", '', 'test_triage.py', 'model decides: results with and without limits are mixed into one file'),
     ('app.py', 'tool_from_card(card, show_limits=False)', 'tool_from_card(card)', 'test_app.py', 'the app tells MedGemma the limits before it decides'),
     ('cli.py', 'show_limits=not (a.hide_limits or triage)', 'show_limits=not a.hide_limits', 'test_cli.py', '--triage-first tells the model the limits before it decides'),
-    ('agent.py', "what += ['triage_first_v4'] + words()", "what += ['triage_first_v4']", 'test_triage.py', 'triage: other words to the model, the same name for the results'),
+    ('agent.py', "what += ['triage_first_v5'] + words()", "what += ['triage_first_v5']", 'test_triage.py', 'triage: other words to the model, the same name for the results'),
 ]
 
 

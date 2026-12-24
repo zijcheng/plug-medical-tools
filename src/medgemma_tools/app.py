@@ -13,10 +13,10 @@ A classifier can bring pictures to try: the images in a folder `examples` beside
 of their files.
 
 It can also bring a tool that marks WHERE lesions are (segment.py): a card `lesions.yaml` beside its own. Under the app's
-MedRAX-style triage-first workflow, the classifier runs first; MedGemma 2 then inspects the image and classifier output and
-decides itself whether to invoke the marking tool to outline suspicious regions before reviewing the image (no hardcoded
-localization threshold). The page shows the marked image with the report when localized. Where the weights that card names are not
-there, the app runs without it and says so.
+MedRAX-style triage-first workflow, the classifier runs first, MedGemma 2 inspects the clean image in isolation, and then
+with both its own visual review and the classifier output it decides itself whether to invoke the marking tool or call
+`submit_decision` directly (no hardcoded localization threshold). The page shows the marked image with the report when localized.
+Where the weights that card names are not there, the app runs without it and says so.
 """
 import argparse
 import html

@@ -1,26 +1,26 @@
 """Model-driven triage-first pipeline with isolated visual review and calibrated Bayesian uncertainty referral.
 
 Inspired by tool-using medical agents such as MedRAX (arXiv:2502.02673) and MedAgent-Pro (arXiv:2503.18968): the classifier
-runs first, and MedGemma then decides itself whether to invoke lesion localization (no hardcoded localization threshold).
-The look at the image is kept apart from the numbers because a result in the prompt pulls what a model sees (measured in
-arXiv:2509.13234, which proposes no such pipeline either).
+runs first, MedGemma inspects the clean image without seeing the classifier's numbers (arXiv:2509.13234), and then—with both
+its own visual review and the classifier's result in front of it—MedGemma decides itself whether to call the lesion localizer
+or skip it and call `submit_decision` directly (no hardcoded localization threshold).
 
 Order of a case:
     1. Classifier FIRST (triage): Bayesian probability mean, 95% credible interval (CI), variance, OOD check.
        In the app and with `--triage-first` the model is told neither the validated limits nor the verdict of their rule (show_limits=False).
-    2. Model-decided lesion localization SECOND (NO hardcoded threshold): MedGemma inspects the image and classifier output
-       and decides itself whether to call the lesion localizer or skip it.
-    3. Visual inspection in an isolated conversation (no classifier numbers shown): annotated image if localized; clean image if skipped.
-    4. Final synthesis & decision (`submit_decision`) weighing visual findings against classifier mean & 95% CI.
-    5. Calibrated Bayesian safety guard: the validated limits check the model's decision, and can only send a case to a doctor.
-       Then the structured clinical report.
+    2. Visual inspection in an isolated conversation on the clean unmarked image (no classifier numbers shown).
+    3. Synthesis & optional model-decided lesion localization (NO hardcoded threshold): MedGemma sees its own visual notes and
+       the classifier output, with both the lesion localizer and `submit_decision` available. When it saw no lesion and the
+       probability is low, it calls `submit_decision` directly (skipping localization); if it suspects lesions or wants to check
+       marked regions before deciding, it calls the localizer, views the marked image, and then calls `submit_decision`.
+    4. Final check (calibrated Bayesian safety guard, or model_decides in the app) + structured clinical report.
 """
 import json
 
 from . import report as R
 
 TRIAGE_SYSTEM = """You read medical images for a doctor, together with examination tools. Each classifier reads the image by itself and answers with a probability (the mean over the passes of its network) and with how uncertain it is (their variance and interval).
-Call the classifier first to triage the case. After seeing the image and the classifier's answer, decide yourself whether lesion localization is needed: call the localization tool only if you suspect lesions or want guidance on where to look, and skip it if the image looks clearly normal or is unlike what the tool is for. After your visual review of the image, weigh both: what you see in the image and what the tools measured. Neither is right by itself; where they disagree, look at the image again. Then call submit_decision once. It decides one thing: is the reading certain enough?
+Call the classifier first to triage the case. After your visual review of the image, weigh both: what you saw in the image and what the classifier measured. Lesion localization is optional: if you saw no lesion and the classifier probability is low, skip lesion localization and call submit_decision directly; call the localization tool only if you suspect lesions or the classifier probability is elevated or uncertain and you want to check marked regions before deciding. Neither is right by itself; where they disagree, look at the image again. Then call submit_decision once. It decides one thing: is the reading certain enough?
 - final_diagnosis: yes. What you see and what the tools measured support each other, and the tools are certain, whether a disease is present or absent.
 - doctor_reads: no, a doctor must look at the image. Choose it when what you see disagrees with a tool, when a tool is not certain enough, when the image is of poor quality or shows something the tools do not cover, and whenever you are in doubt: a missed disease is worse than an unneeded reading.
 For a final diagnosis put every finding the tools report into exactly one of the two lists: findings_present if it is there, findings_absent if it is not. Only the findings of the tools belong there, never the lesions you saw; name those in the reason. Never invent a number."""
@@ -29,13 +29,12 @@ For a final diagnosis put every finding the tools report into exactly one of the
 TRIAGE = 'Case %s: one %s. Call %s first to triage the case.'
 CALL_FIRST = 'Call %s first.'
 CHOOSE_LOCALIZE = (
-    'The classifier has answered. Look at the image and the classifier result, and decide yourself whether to run %s '
-    'to outline suspicious lesion regions. Call %s ONLY if you suspect lesions or want guidance on where to look. '
-    'If the image looks clearly normal or is unlike what the tool is for, do NOT call any tool—reply briefly that localization is not needed.'
+    ' Do NOT call %s if you saw no lesion and the classifier probability is low—call submit_decision directly. '
+    'Call %s only if you suspect lesions or the classifier probability is elevated or uncertain and you want to check marked regions before deciding.'
 )
 CHOOSE_DECIDE = (
-    'Look at the image and the classifier result. You may optionally call %s if you suspect lesions and want localization guidance, '
-    'or call submit_decision directly if localization is not needed.'
+    'Look at the image and the classifier result. If the image looks normal and the classifier probability is low, '
+    'skip %s and call submit_decision directly. Call %s only if you suspect lesions or the classifier probability is elevated or uncertain.'
 )
 WEIGH_NOW = 'Weigh the tool results and the image, then call submit_decision.'
 WEIGH_BOTH = ' Weigh both and call submit_decision.'
@@ -133,34 +132,10 @@ def run_triage_first(agent, case, on_turn=None):
             break
         messages.append({'role': 'user', 'content': [{'type': 'text', 'text': CALL_FIRST % R.listed(missing)}]})
 
-    # Step 2 (report=True): Model decides itself whether to call the lesion localizer (no hardcoded threshold)
-    mark_names = [t.name for t in agent.first]
-    if agent.report and verdicts and mark_names:
-        mark_schemas = [t.schema() for t in agent.first]
-        listed_marks = R.listed(mark_names)
-        messages.append({'role': 'user', 'content': [{'type': 'text', 'text': CHOOSE_LOCALIZE % (listed_marks, listed_marks)}]})
-        for turn in range(2):
-            calls = turn_of(messages, agent.llm(messages, mark_schemas), turn, 'mark')
-            if on_turn:
-                on_turn(list(messages), raw)
-            if not calls:                                        # model chose to skip localization
-                break
-            for c in calls:
-                reply = run_marker(by_name[c['name']]) if c['name'] in mark_names and named(c) else refused(c, mark_names)
-                messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
-                if on_turn:
-                    on_turn(list(messages), raw)
-            if any(n in answers for n in mark_names) or turn:
-                break
-
-    # Step 3: Isolated visual inspection (annotated image if model localized & marked; clean unmarked image if skipped or nothing marked)
+    # Step 2 (report=True): Isolated visual inspection on the clean image (no classifier numbers, no false-positive marks)
     if agent.report:
         look.append({'role': 'system', 'content': R.SYSTEM})
-        if pictures:
-            asked = [{'type': 'image', 'image': picture} for picture in pictures.values()]
-            asked += [{'type': 'text', 'text': R.look(modality, agent.signs, agent.questions, [by_name[name] for name in pictures])}]
-        else:
-            asked = content + [{'type': 'text', 'text': R.look(modality, agent.signs, agent.questions)}]
+        asked = content + [{'type': 'text', 'text': R.look(modality, agent.signs, agent.questions)}]
         seen = R.notes(say(asked, messages), agent.signs)[1]
         if seen is None and agent.second_try:
             again = [{'type': 'text', 'text': R.LIST_NOW % R.names_of(agent.signs)}]
@@ -168,23 +143,22 @@ def run_triage_first(agent, case, on_turn=None):
                 on_turn(list(messages) + look + [{'role': 'user', 'content': again}], raw)
             seen = R.notes(say(again, messages), agent.signs)[1]
 
-    # Step 4: Synthesis & Decision (submit_decision). Only classifiers are mandatory; localization is optional (model-decided).
-    used_first = [t for t in agent.first if t.name in answers]
-    offered_tools = (classifiers + used_first) if agent.report else (classifiers + list(agent.first))
+    # Step 3: Synthesis & Decision (submit_decision + optional model-decided localization; no hardcoded threshold)
+    mark_names = [t.name for t in agent.first]
+    offered_tools = classifiers + list(agent.first)
     offered_by_name = {t.name: t for t in offered_tools}
     required_names = set(clf_names)
     schemas = [t.schema() for t in offered_tools] + [DECISION]
-    follow_content = [{'type': 'image', 'image': picture} for picture in pictures.values()] if (pictures and shown) else []
+    listed_marks = R.listed(mark_names) if mark_names else ''
     if agent.report:
-        told = [R.NOTHING % name if not marks[name] else R.shown(by_name[name], answers[name]) if name in pictures else R.unshown(by_name[name], answers[name]) for name in marks]
-        follow_text = ' '.join(told + [triage_notes(seen, bool(pictures))])
-        if marks:                                                # it has read of a 'suspicious lesion' from a tool, and would put that into a list
-            follow_text += ONLY_FINDINGS % R.listed(['"%s"' % f for f in agent.findings])
+        follow_text = triage_notes(seen, False)
+        if mark_names and verdicts:
+            follow_text += CHOOSE_LOCALIZE % (listed_marks, listed_marks)
     elif mark_names:
-        follow_text = CHOOSE_DECIDE % R.listed(mark_names)
+        follow_text = CHOOSE_DECIDE % (listed_marks, listed_marks)
     else:
         follow_text = WEIGH_NOW
-    messages.append({'role': 'user', 'content': follow_content + [{'type': 'text', 'text': follow_text}]})
+    messages.append({'role': 'user', 'content': [{'type': 'text', 'text': follow_text}]})
     decision_start = len(messages) - 1
     for turn in range(max(2, agent.max_turns - 2)):
         calls = turn_of(messages, agent.llm(messages, schemas), turn, 'decide')
@@ -193,7 +167,7 @@ def run_triage_first(agent, case, on_turn=None):
         if not calls:
             messages.append({'role': 'user', 'content': [{'type': 'text', 'text': NO_CALL}]})
             continue
-        show_now = []
+        show_now, fresh_marks = [], []
         for c in calls:
             tool = offered_by_name.get(c['name'])
             if c['name'] == 'submit_decision' and not (required_names <= set(answers)):
@@ -205,8 +179,10 @@ def run_triage_first(agent, case, on_turn=None):
             elif tool is not None and named(c):
                 fresh = tool.first and tool.name not in answers
                 reply = run_marker(tool) if tool.first else run_classifier(tool)
-                if fresh and tool.name in pictures:
-                    show_now.append(tool.name)
+                if fresh:
+                    fresh_marks.append(tool.name)
+                    if tool.name in pictures:
+                        show_now.append(tool.name)
             else:
                 reply = refused(c, [s['function']['name'] for s in schemas])
             messages.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
@@ -216,11 +192,15 @@ def run_triage_first(agent, case, on_turn=None):
                 break
         if done:
             break
-        if show_now and shown:
-            messages.append({'role': 'user', 'content': [{'type': 'image', 'image': pictures[name]} for name in show_now] + [
-                {'type': 'text', 'text': MARKED % '; '.join('%s (%s)' % (name, by_name[name].legend()) for name in show_now) + WEIGH_BOTH}]})
+        if fresh_marks:
+            marked_images = [{'type': 'image', 'image': pictures[name]} for name in show_now] if shown else []
+            told = [R.NOTHING % name if not marks[name] else (MARKED % ('%s (%s)' % (name, by_name[name].legend())) if name in pictures and shown else R.unshown(by_name[name], answers[name])) for name in fresh_marks]
+            note = ' '.join(told) + WEIGH_BOTH
+            if any(marks[name] for name in fresh_marks):         # it has read of a 'suspicious lesion' from a tool, and would put that into a list
+                note += ONLY_FINDINGS % R.listed(['"%s"' % f for f in agent.findings])
+            messages.append({'role': 'user', 'content': marked_images + [{'type': 'text', 'text': note}]})
 
-    # Step 5: Calibrated Bayesian safety guard + structured report
+    # Step 4: Final check (calibrated Bayesian safety guard or model_decides) + structured report
     result = agent.result(case['id'], decision, answers, verdicts, seen, marks if marks else None)
     if pictures:
         result['pictures'] = pictures
