@@ -101,9 +101,10 @@ def make_agent(a, report=False):
     """report: whether it writes reports where the command line does not say"""
     if a.report and a.blind:
         raise SystemExit('--report: the model has to look at the image itself, and --blind keeps it from it')
-    tools = [tool_from_card(path, show_limits=not a.hide_limits) for path in a.tool]
+    triage = getattr(a, 'triage_first', False)                   # there the model decides without the limits, and the guard checks its decision against them
+    tools = [tool_from_card(path, show_limits=not (a.hide_limits or triage)) for path in a.tool]
     return Agent(make_llm(a), tools, see_image=not a.blind, require_validated=a.require_validated, second_try=a.second_try,
-                 report=(report and not a.blind) if a.report is None else a.report, triage_first=getattr(a, 'triage_first', False))
+                 report=(report and not a.blind) if a.report is None else a.report, triage_first=triage)
 
 
 def run(a):
@@ -288,7 +289,7 @@ def main(argv=None):
         p.add_argument('--second-try', action='store_true', help='tell the model once what is wrong with a decision that is not well formed, instead of referring the case; '
                                                                      'with a report, also ask once for the list of lesions that its look ended without')
         p.add_argument('--triage-first', action='store_true', help='MedRAX-style triage-first mode: run the classifier first and let the model decide whether '
-                                                                   'to invoke lesion localization (no hardcoded localization threshold)')
+                                                                   'to invoke lesion localization (no hardcoded localization threshold). As with --hide-limits, it is not told the limits; the guard still uses them')
 
     p = sub.add_parser('run', help='one case through the agent')
     agent_options(p)

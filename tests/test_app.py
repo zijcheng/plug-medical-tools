@@ -413,6 +413,7 @@ def test_a_card_the_app_could_not_start_with_is_not_taken(home, tmp_path, monkey
     with_marks(mine)
     A.main(['--tool', str(mine / 'tool.yaml')])                              # the pair as it is meant
     assert I.read(home / 'settings.json')['tool'] == str(mine / 'tool.yaml') and [tool.name for tool in A.tools_of(mine / 'tool.yaml')[0]] == ['mark_lesions', 'classify_lesion']
+    assert A.tools_of(mine / 'tool.yaml')[0][1].show_limits is False         # MedGemma decides without the limits, and the guard has them
 
 
 def test_a_full_disk_leaves_no_medgemma_behind(home, monkeypatch):

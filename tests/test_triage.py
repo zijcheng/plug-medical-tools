@@ -34,10 +34,10 @@ class Model:
         return json.dumps(self.shown[n][0])
 
 
-def read(brightness, *turns, found=True, report=True, **how):
+def read(brightness, *turns, found=True, report=True, show_limits=True, **how):
     """(the result, the model, how often each tool read the image)"""
     count = {'classify': 0, 'mark': 0}
-    classifier = brightness_tool()
+    classifier = brightness_tool(show_limits=show_limits)
     predict = classifier.predict
 
     def counted(image):
@@ -134,6 +134,27 @@ def test_a_decision_that_is_not_well_formed_gets_one_second_try():
     assert result['action'] == 'refer' and not model.turns
 
 
+def test_a_mark_is_no_finding_and_the_model_is_told_so():
+    mark_as_finding = decision('report', absent=['lesion', 'suspicious lesion'])
+    result, model, _ = read(DARK, ASK, MARK, NONE, mark_as_finding, HEALTHY, REPORT, second_try=True)
+    assert T.ONLY_FINDINGS % '"lesion"' in model.shown[3][0][-1]['content'][-1]['text']                   # before it decides
+    error = replies(result)[2][1]['error']                                   # and where it does so all the same
+    assert '"suspicious lesion" is no finding of the tools' in error and 'the lists take only "lesion"' in error and result['action'] == 'report'
+    _, model, _ = read(DARK, ASK, 'skip', NONE, HEALTHY, REPORT)
+    assert 'A marked place' not in model.text(3)
+
+
+def test_the_limits_check_a_decision_the_model_made_without_them():
+    for brightness, says, out in ((MIDDLE, HEALTHY, 'outside the validated limits'), (MIDDLE, ILL, 'outside the validated limits'), (BRIGHT, HEALTHY, 'model and tool disagree'),
+                                  (DARK, ILL, 'model and tool disagree'), (BRIGHT, decision('refer'), 'the model refers')):
+        result, model, _ = read(brightness, ASK, 'skip', NONE, says, REPORT, show_limits=False)
+        assert (result['action'], result['why']) == ('refer', out) and result['findings'][0]['limits'] == [0.2, 0.71]
+        for n in range(4):                                                   # up to its decision; the report after it says what was decided
+            assert not any(word in model.text(n) for word in ('limits', 'verdict', '0.71', 'not certain enough: a doctor reads')), n
+        assert 'interval_95' in model.text(3)
+    assert read(DARK, ASK, 'skip', NONE, HEALTHY, REPORT, show_limits=False)[0]['action'] == 'report'
+
+
 def test_a_turn_without_a_call_is_reminded_and_does_not_end_the_case():
     result, model, _ = read(DARK, ASK, 'skip', NONE, 'hm', HEALTHY, REPORT)
     assert result['action'] == 'report' and 'Use the tools.' in model.text(4)
@@ -157,7 +178,7 @@ def test_other_words_to_the_model_are_another_version(monkeypatch):
     version = lambda **how: Agent(Model(), [brightness_tool(), marker], report=True, **how).version()       # noqa: E731
     before, plain = version(triage_first=True), version()
     assert before != plain and before == version(triage_first=True)
-    for name in ('TRIAGE_SYSTEM', 'TRIAGE', 'CALL_FIRST', 'CHOOSE_LOCALIZE', 'CHOOSE_DECIDE', 'WEIGH_NOW', 'WEIGH_BOTH'):
+    for name in ('TRIAGE_SYSTEM', 'TRIAGE', 'CALL_FIRST', 'CHOOSE_LOCALIZE', 'CHOOSE_DECIDE', 'WEIGH_NOW', 'WEIGH_BOTH', 'ONLY_FINDINGS'):
         with monkeypatch.context() as changed:
             changed.setattr(T, name, getattr(T, name) + ' Be quick.')
             assert version(triage_first=True) != before and version() == plain, name

@@ -201,7 +201,7 @@ MUTANTS = [
                 if done:""", """                if done:""", 'test_agent.py', 'what a tool answered is not told to whoever shows the case'),
     ('agent.py', "done, tried = decision is not None or tried or not self.second_try, True", "done = decision is not None or not self.second_try", 'test_agent.py',
      'the model is handed back its decision for as long as it likes'),
-    ('agent.py', "+ ([AGAIN] if self.second_try else [])", "", 'test_agent.py', 'results with and without a second try are mixed into one file'),
+    ('agent.py', "+ ([AGAIN, ONLY] if self.second_try else [])", "", 'test_agent.py', 'results with and without a second try are mixed into one file'),
     ('llm.py', "m['reasoning_content'] = m['reasoning'] ", "pass ", 'test_llm.py', 'llama.cpp is not given back what the model reasoned before a call'),
     ('llm.py', "error.read(500).decode('utf-8', 'replace')", "''", 'test_llm.py', 'the server of the language model refuses and nobody learns why'),
     # the arguments of a call as servers send them: a string of JSON, the object itself, null, or none
@@ -664,7 +664,11 @@ MUTANTS = [
     ('triage.py', 'triage_notes(seen, bool(pictures))', 'triage_notes(None, bool(pictures))', 'test_triage.py', 'triage: the notes are not handed over'),
     ('triage.py', 'R.checked(say(', "(lambda text, *rest: {'measured': dict(text=text, by='model'), 'assessment': dict(text=text, by='model')})(say(", 'test_triage.py', 'triage: the report goes out unchecked'),
     ('triage.py', 'R.NOTHING % name if not marks[name] else R.shown', 'R.shown', 'test_triage.py', 'triage: the model does not hear that nothing was marked'),
-    ('agent.py', "what += ['triage_first_v3'] + words()", "what += ['triage_first_v3']", 'test_triage.py', 'triage: other words to the model, the same name for the results'),
+    ('triage.py', '        if marks:                                                #', '        if False:                                                #', 'test_triage.py', 'triage: the model is not told that a marked place is no finding'),
+    ('agent.py', "+ ([ONLY % R.listed(['\"%s\"' % f for f in names])] if others else [])", '', 'test_triage.py', 'a decision that names a mark as a finding is not told what the lists take'),
+    ('app.py', 'tool_from_card(card, show_limits=False)', 'tool_from_card(card)', 'test_app.py', 'the app tells MedGemma the limits before it decides'),
+    ('cli.py', 'show_limits=not (a.hide_limits or triage)', 'show_limits=not a.hide_limits', 'test_cli.py', '--triage-first tells the model the limits before it decides'),
+    ('agent.py', "what += ['triage_first_v4'] + words()", "what += ['triage_first_v4']", 'test_triage.py', 'triage: other words to the model, the same name for the results'),
 ]
 
 
