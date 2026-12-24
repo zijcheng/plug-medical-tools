@@ -1,4 +1,7 @@
-"""Strict MedRAX triage-first pipeline (arXiv:2502.02673) with calibrated Bayesian uncertainty referral.
+"""Uncertainty-guided triage-first pipeline with calibrated Bayesian uncertainty referral.
+
+Inspired by tool-using medical agents such as MedRAX (arXiv:2502.02673) and MedAgent-Pro (arXiv:2503.18968). The fixed order
+below is not theirs: in MedRAX the language model chooses its tools itself, and neither runs a classifier first as a triage.
 
 Order of a case:
     1. Classifier FIRST (triage): probability mean, 95% credible interval (CI), variance, OOD check, validated rule verdict.
@@ -53,7 +56,7 @@ def run_triage_first(agent, case, on_turn=None):
             on_turn(list(before) + look, raw)
         return answer['content']
 
-    # Step 1: Classifier FIRST (MedRAX triage)
+    # Step 1: Classifier FIRST (triage)
     clf_names = [t.name for t in classifiers]
     clf_schemas = [t.schema() for t in classifiers]
     triage_prompt = 'Case %s: one %s. Call %s first to triage the case.' % (case['id'], modality, R.listed(clf_names))

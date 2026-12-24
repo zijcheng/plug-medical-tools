@@ -3,6 +3,7 @@ not public, so weights that give a known map stand in for the trained ones, and 
 one colour on black, whose centre and radius are known.
 """
 import importlib.util
+import json
 import math
 import shutil
 import sys
@@ -190,16 +191,21 @@ def test_the_pretrained_binary_card_collapses_background_and_respects_triage_fir
     marker = tool_from_card(folder / 'lesions.yaml')
     sys.modules['lesions'].SIDE = 64
     assert isinstance(marker, SegmentationTool) and marker.kinds == ['suspicious lesion'] and marker.cut == 0.5 and marker.smallest == 16
+    # the limits of lesions.pt may lie in the same folder (they come with the private weights): they are of another network, and must not stop this one
+    (folder / 'lesions.limits.json').write_text(json.dumps({'made_from': {'tool': marker.name, 'kinds': KINDS, 'version': {'samples': 10, 'checkpoint': 'of lesions.pt'},
+                                                                          'cut': 0.3, 'smallest': 8}}), encoding='utf-8')
+    beside = tool_from_card(folder / 'lesions.yaml')
+    assert beside.limits is None and beside.cut == 0.5 and beside.smallest == 16
     read = marker.read({'id': '1', 'image': photograph()})
     assert len(read['marks']) == 1 and read['marks'][0]['kind'] == 'suspicious lesion' and read['marks'][0]['probability'] > 0.9
 
-    # MedRAX triage-first: clearly normal (absent) eye skips the lesion localizer completely
+    # triage-first: clearly normal (absent) eye skips the lesion localizer completely
     classifier = brightness_tool(name='classify_diabetic_retinopathy', finding='diabetic retinopathy, moderate or worse', limits=(0.5, 0.71), modality='colour fundus photograph')
     normal = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(photograph(), case_id='normal')
     assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'submit_decision']
     assert 'marks' not in normal and 'pictures' not in normal and normal['action'] == 'report' and normal['findings_present'] == []
 
-    # MedRAX triage-first: positive or uncertain eye runs classifier FIRST, then invokes binary lesion localizer SECOND, then submit_decision
+    # triage-first: positive or uncertain eye runs classifier FIRST, then invokes binary lesion localizer SECOND, then submit_decision
     bright = Image.fromarray(np.full((900, 1200, 3), 240, dtype=np.uint8))
     flagged = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(bright, case_id='flagged')
     assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'mark_retinal_lesions', 'submit_decision']

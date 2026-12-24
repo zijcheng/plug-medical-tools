@@ -180,7 +180,7 @@ def test_a_classifier_can_bring_a_tool_that_marks_lesions(home):
     case = address[:-len('/%s/' % KEY)] + ask(address + 'example/0', 'PUT', b'')[1]['Location']
     soon(lambda: 'Reported: lesion' in ask(case)[2])
     page = ask(case)[2]
-    # strict MedRAX triage-first order: classifier FIRST -> segmentation network SECOND (flagged case) -> looks at marked places -> decides
+    # strict triage-first order: classifier FIRST -> segmentation network SECOND (flagged case) -> looks at marked places -> decides
     order = [page.index(words) for words in ('Where the segmentation network marked lesions', '1 mark', 'class="mgt-picture"', 'Spots',
                                              'asks the classifier', 'asks the segmentation network where to look', 'looks at the marked places')]
     assert order == sorted(order) and 'Reported: lesion' in page and 'before the classifier has given a number' not in page
