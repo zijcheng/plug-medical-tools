@@ -199,10 +199,10 @@ def test_the_pretrained_binary_card_collapses_background_and_respects_triage_fir
     assert [m['name'] for m in normal['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'submit_decision']
     assert 'marks' not in normal and 'pictures' not in normal and normal['action'] == 'report' and normal['findings_present'] == []
 
-    # MedRAX triage-first: positive or uncertain eye invokes the binary lesion localizer to guide MedGemma
+    # MedRAX triage-first: positive or uncertain eye runs classifier FIRST, then invokes binary lesion localizer SECOND, then submit_decision
     bright = Image.fromarray(np.full((900, 1200, 3), 240, dtype=np.uint8))
     flagged = Agent(MockLLM(), [classifier, marker], report=True, triage_first=True).run(bright, case_id='flagged')
-    assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['mark_retinal_lesions', 'classify_diabetic_retinopathy', 'submit_decision']
+    assert [m['name'] for m in flagged['messages'] if m['role'] == 'tool'] == ['classify_diabetic_retinopathy', 'mark_retinal_lesions', 'submit_decision']
     assert len(flagged['marks']['mark_retinal_lesions']) == 1 and flagged['pictures']['mark_retinal_lesions'] is not None
     assert flagged['action'] == 'report' and flagged['findings_present'] == ['diabetic retinopathy, moderate or worse']
 

@@ -351,16 +351,22 @@ def conversation(result):
     'raw' is the turn word for word, as the model wrote it. 'reasoning' is as it was handed back to the model: empty for
     an agent with hand_back_reasoning=False (it stands in 'raw' all the same).
     The image is not in it: where the model was shown it, the text says so and no more."""
-    steps, raw, turn, asked, marked = [], list(result.get('raw') or []), 0, None, False
+    steps, raw, turn, asked, marked, had_classifier = [], list(result.get('raw') or []), 0, None, False, False
     marking = {m['name'] for m in result['messages'] if m['role'] == 'tool' and 'marked' in json.loads(m['content'])}
     for m in result['messages']:
         if m['role'] == 'assistant':
             turn += 1
             calls = [dict(name=c['function']['name'], arguments=c['function']['arguments']) for c in m.get('tool_calls') or []]
             does = 'decide' if any(c['name'] == 'submit_decision' for c in calls) else 'mark' if any(c['name'] in marking for c in calls) else 'ask' if calls else asked or 'write'
+            extra = dict(marked=True) if does == 'look' and marked else {}
+            if does == 'look' and had_classifier:
+                extra['after_classifier'] = True
             steps.append(dict(who='model', turn=turn, does=does, reasoning=m.get('reasoning') or '', text=m.get('content') or '', calls=calls,
-                              raw=raw[turn - 1] if turn <= len(raw) else '', **(dict(marked=True) if does == 'look' and marked else {})))
+                              raw=raw[turn - 1] if turn <= len(raw) else '', **extra))
         elif m['role'] == 'tool':
+            ans = json.loads(m['content'])
+            if m['name'] != 'submit_decision' and m['name'] not in marking and not (isinstance(ans, dict) and 'error' in ans):
+                had_classifier = True
             steps.append(dict(who='tool', name=m['name'], answer=json.loads(m['content'])))
         else:
             parts = [m['content']] if isinstance(m['content'], str) else [c['text'] if c['type'] == 'text' else IMAGE_SHOWN for c in m['content']]
@@ -375,11 +381,14 @@ def conversation(result):
 
 DOES = {'look': '%s looks at the image, before it knows any number', 'ask': '%s asks the classifier', 'decide': '%s weighs both and decides',
         'report': '%s writes the report', 'write': '%s writes', 'mark': '%s asks the segmentation network where to look',
-        'look at the marks': '%s looks at the marked places, before the classifier has given a number'}
+        'look at the marks': '%s looks at the marked places, before the classifier has given a number',
+        'look after classifier': '%s looks at the image', 'look at the marks after classifier': '%s looks at the marked places'}
 STAGES = ('%s is looking at the image', 'The classifier is reading the image', '%s is weighing what it saw against the classifier', '%s is writing the report')
 # ... of an agent with a tool that marks lesions
 STAGES_MARKING = ('The segmentation network is marking where lesions may be', '%s is looking at the marked places', 'The classifier is reading the image',
                   '%s is weighing what it saw against the classifier', '%s is writing the report')
+STAGES_TRIAGE = ('The classifier is reading the image', 'The segmentation network is marking suspicious regions',
+                 '%s is looking at the marked places', '%s is weighing what it saw against the classifier', '%s is writing the report')
 
 
 def stage(steps, called='The model', marking=False):
@@ -390,6 +399,11 @@ def stage(steps, called='The model', marking=False):
                                              and not (isinstance(s['answer'], dict) and 'error' in s['answer'])}       # "call the other tool first" is no answer
     if steps and steps[-1]['who'] == 'agent' and steps[-1]['text'].startswith(R.LIST_NOW.split('\n')[0]):
         done.discard('look')                                                     # asked for the list its look ended without: it is still looking
+    triage = marking and any(s.get('does') == 'ask' for s in steps) and (
+        next((i for i, s in enumerate(steps) if s.get('does') == 'ask'), 999) < next((i for i, s in enumerate(steps) if s.get('does') in ('mark', 'look')), 999))
+    if triage:
+        n = 4 if 'decide' in done else 3 if 'look' in done else 2 if marks else 1 if 'answer' in done else 0
+        return 'Step %d of %d: %s.' % (n + 1, len(STAGES_TRIAGE), STAGES_TRIAGE[n] % called if '%s' in STAGES_TRIAGE[n] else STAGES_TRIAGE[n])
     n = 3 if 'decide' in done else 2 if 'answer' in done else 1 if 'look' in done else 0
     stages = STAGES_MARKING if marking else STAGES
     n = n + 1 if marking and (n or marks) else n
@@ -439,7 +453,9 @@ def conversation_card(steps, theme='auto', called='The model'):
             said = [words(answered(s['answer']) or as_json(s['answer']), not answered(s['answer']))]
             said += [fold('The answer of %s in full' % s['name'], as_json(s['answer']), True)]
         else:
-            title, said = DOES['look at the marks' if s.get('marked') else s.get('does') or 'write'] % called, []
+            key = (('look at the marks after classifier' if s.get('marked') else 'look after classifier') if s.get('after_classifier')
+                   else 'look at the marks' if s.get('marked') else s.get('does') or 'write')
+            title, said = DOES[key] % called, []
             said += [words(s['text'], False)] if s['text'] and s.get('does') != 'report' else []         # the report stands above
             said += [words('Certain enough. ' * (a.get('action') == 'final_diagnosis') + 'A doctor should read it. ' * (a.get('action') == 'doctor_reads') + str(a.get('reason', '')), False)
                      for a in [c['arguments'] for c in s['calls'] if c['name'] == 'submit_decision'] if isinstance(a, dict)]

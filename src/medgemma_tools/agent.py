@@ -239,19 +239,11 @@ class Agent:
                                 look, the tools and the decision, the report. The first and the last are one conversation, which
                                 knows of no tool until the report is asked for"""
         case = self.case(image, case_id, **fields)
-        cached, active_first, skipped = {}, list(self.first), set()
         if self.triage_first and self.first:
-            classifiers = [t for t in self.tools if not t.first]
-            if classifiers:
-                for t in classifiers:
-                    cached[t.name] = t.run(case)
-                triage_verdicts = {f: v for _, vs in cached.values() for f, v in vs.items()}
-                triage_strange = any(UNLIKE in ans for ans, _ in cached.values())
-                if triage_verdicts and not triage_strange and all(v == 'absent' for v in triage_verdicts.values()):
-                    skipped, active_first = {t.name for t in self.first}, []        # MedRAX triage: clearly normal by calibrated CI -> skip lesion localization
-        active_tools = [t for t in self.tools if t.name not in skipped]
-        by_name = {t.name: t for t in active_tools}
-        schemas = [t.schema() for t in active_tools] + [DECISION]
+            from .triage import run_triage_first
+            return run_triage_first(self, case, on_turn)
+        by_name = {t.name: t for t in self.tools}
+        schemas = [t.schema() for t in self.tools] + [DECISION]
         modality = ', '.join(sorted({t.modality for t in self.tools}))
         text = 'Case %s: one %s. Examine it and hand in your decision.' % (case['id'], modality)
         shown = self.see_image and case.get('image') is not None
@@ -306,11 +298,11 @@ class Agent:
         if self.report:
             look.append({'role': 'system', 'content': R.SYSTEM})
             asked = content + [{'type': 'text', 'text': R.look(modality, self.signs, self.questions)}]
-            if active_first:                                     # the model calls the marking tools, and looks at the image with their marks
-                wanted = [t.name for t in active_first]
+            if self.first:                                       # the model calls the marking tools, and looks at the image with their marks
+                wanted = [t.name for t in self.first]
                 look.append({'role': 'user', 'content': content + [{'type': 'text', 'text': R.MARK_FIRST % dict(case=case['id'], modality=modality, tools=R.listed(wanted))}]})
                 for turn in range(2):                            # the second: after it was told once more
-                    for c in turn_of(look, self.llm(look, [t.schema() for t in active_first]), turn, 'look'):
+                    for c in turn_of(look, self.llm(look, [t.schema() for t in self.first]), turn, 'look'):
                         reply = mark(by_name[c['name']]) if c['name'] in wanted and named(c) else refused(c, wanted)
                         look.append({'role': 'tool', 'tool_call_id': c['id'], 'name': c['name'], 'content': json.dumps(reply)})
                     if on_turn:
@@ -336,8 +328,6 @@ class Agent:
             text = 'Case %s: one %s. %s' % (case['id'], modality, ' '.join(told + [R.again(seen, bool(told))]))
             content = content + [{'type': 'image', 'image': picture} for picture in pictures.values()]
             schemas = [t.schema() for t in self.tools if t.name not in answers] + [DECISION]
-            if skipped:
-                schemas = [s for s in schemas if s['function']['name'] not in skipped]
         messages = [{'role': 'system', 'content': self.system}, {'role': 'user', 'content': content + [{'type': 'text', 'text': text}]}]
         for turn in range(self.max_turns):
             calls, show = turn_of(messages, self.llm(messages, schemas), turn, 'call'), []
@@ -357,18 +347,13 @@ class Agent:
                 elif tool is not None and named(c) and tool.first:
                     show += [tool.name] if tool.name not in answers else []
                     reply = mark(tool)
-                elif tool is not None and named(c) and skipped:
-                    if c['name'] not in answers:
-                        answers[c['name']], v = cached[c['name']] if c['name'] in cached else by_name[c['name']].run(case)
-                        verdicts.update(v)
-                    reply = answers[c['name']]
                 elif tool is not None and named(c) and [t.name for t in self.first if t.name not in answers]:
                     reply = {'error': 'call first: ' + ', '.join(t.name for t in self.first if t.name not in answers)}
                 elif tool is not None and named(c) and [name for name in show if name in pictures] and self.see_image:
                     reply = {'error': LOOK_FIRST}
                 elif tool is not None and named(c):
                     if c['name'] not in answers:                # asked again, a tool gives its first answer again: a new draw of the weights could take a referral back
-                        answers[c['name']], v = cached[c['name']] if c['name'] in cached else by_name[c['name']].run(case)
+                        answers[c['name']], v = by_name[c['name']].run(case)
                         verdicts.update(v)
                     reply = answers[c['name']]
                 else:
@@ -384,7 +369,7 @@ class Agent:
             if show:                                             # the picture of the marks, before any other tool answers
                 messages.append({'role': 'user', 'content': [{'type': 'image', 'image': pictures[name]} for name in show] + [
                     {'type': 'text', 'text': MARKED % '; '.join('%s (%s)' % (name, by_name[name].legend()) for name in show)}]})
-        result = self.result(case['id'], decision, answers, verdicts, seen, marks if active_first else None)
+        result = self.result(case['id'], decision, answers, verdicts, seen, marks if self.first else None)
         if pictures:
             result['pictures'] = pictures
         if self.report:
