@@ -489,13 +489,15 @@ def test_update_pressed_twice_is_one_update(home, monkeypatch):
     monkeypatch.setattr(A, 'update', lambda where: started.append(Installer()) or started[-1])
     app = Running(home)
     address = app.address()
-    assert all('A newer version is there' in ask(address + 'update', 'PUT', b'')[2] for _ in range(2)) and len(started) == 1
+    answers = [ask(address + 'update', 'PUT', b'') for _ in range(2)]        # 202: the page waits for the next version
+    assert all(a[0] == 202 and 'A newer version is there' in a[2] for a in answers) and len(started) == 1
     started[0].ended = 1                                                     # it ended, and this app still runs: the next press tries again
     ask(address + 'update', 'PUT', b'')
     assert len(started) == 2
     monkeypatch.setattr(A, 'update', lambda where: None)
     started[1].ended = 0
-    assert ask(address + 'update', 'PUT', b'')[2] == 'This is the newest version.'
+    answer = ask(address + 'update', 'PUT', b'')
+    assert answer[0] == 200 and answer[2] == 'This is the newest version.'
     assert I.end_running(home) and app.ended()
 
 
