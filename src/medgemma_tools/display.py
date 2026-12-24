@@ -111,6 +111,8 @@ def sentence(text):
 
 def limits_note(f):
     """the limits of a finding in words, or what stands in their place"""
+    if 'decided' in f:
+        return 'No limit is used: the language model decides.'
     if not f.get('limits'):
         return 'No limits: nothing checks the model on this finding.'
     t_out, t_in = f['limits']
@@ -130,6 +132,7 @@ def measured(f):
 REASONS = {'outside the validated limits': 'The classifier is not certain enough: its interval does not stay within the validated limits.',
            'outside the limits': 'The classifier is not certain enough: its interval does not stay within the limits.',
            'the model refers': '%s does not find the reading certain enough.', 'no valid decision from the model': '%s gave no valid decision.',
+           R.OWN_WORD: '%s decided this by itself. No limit has checked it.',
            'model and tool disagree': '%s and the classifier do not agree.',
            'model and validated rule agree': '%s and the classifier agree, and the classifier is certain enough.'}
 
@@ -239,7 +242,7 @@ def result_text(result):
     lines += ['  %s: %s' % (heading, result['report'][part]['text']) for part, heading in headings(result)] if result.get('report') else []
     lines += ['  %s' % line for line in marked_text(result)]
     for f in result['findings']:
-        lines.append('  %s: %s. Probability %.3f, %s.' % (f['finding'], WORDS.get(f.get('verdict'), 'No limits'), f['probability'],
+        lines.append('  %s: %s. Probability %.3f, %s.' % (f['finding'], WORDS.get(f.get('decided', f.get('verdict')), 'No limits'), f['probability'],
                                                       measured(f)[0].lower() + measured(f)[1:]))
         lines.append('    %s' % limits_note(f))
     if result.get('model') and result['model'].get('reason') and not result.get('report'):
@@ -316,7 +319,7 @@ def result_card(result, image=None, title=None, theme='auto'):
         findings.append(
             '<div class="mgt-finding"><div class="mgt-row"><div class="mgt-name">%s</div><div class="mgt-verdict">%s</div></div>'
             '<div class="mgt-row"><div class="mgt-p">%.3f</div><div class="mgt-note">%s</div></div>%s<div class="mgt-note">%s</div></div>' % (
-                e(f['finding']), e(WORDS.get(f.get('verdict'), 'No limits')), f['probability'], e(measured(f)), track(f), e(limits_note(f))))
+                e(f['finding']), e(WORDS.get(f.get('decided', f.get('verdict')), 'No limits')), f['probability'], e(measured(f)), track(f), e(limits_note(f))))
     foot = []
     if result.get('model') and result['model'].get('reason') and not result.get('report'):       # a report says it at length
         foot.append('<p>The model: %s</p>' % e(result['model']['reason']))

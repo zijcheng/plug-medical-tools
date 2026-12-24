@@ -132,6 +132,24 @@ def guard(decision, verdicts, validated=True, require_validated=False, strange=F
     return 'report', sorted(decision['findings_present']), why
 
 
+def own_word(decision, verdicts, strange=False, seen=(), mild=()):
+    """(final action, findings present, why) where the model decides (model_decides): no limit is asked. A doctor still reads where there
+    is no decision of the model to send out, where the classifier does not know images of this kind, and where the model saw a sign
+    clearly in the image and then calls every finding absent: there it contradicts itself."""
+    if strange:
+        return 'refer', [], 'this case is unlike those the tool knows: the numbers say nothing about it'
+    if decision is None:
+        return 'refer', [], 'no valid decision from the model'
+    if decision['action'] == 'refer':
+        return 'refer', [], 'the model refers'
+    if not verdicts:
+        return 'refer', [], 'no tool was used'
+    clearly = [] if decision['findings_present'] else R.unexplained(seen, dict.fromkeys(verdicts, 'absent'), mild)
+    if clearly:
+        return 'refer', [], 'the model saw %s in the image, and then decided absent' % R.listed(clearly)
+    return 'report', sorted(decision['findings_present']), R.OWN_WORD
+
+
 def as_image(image):
     """a PIL image from a path, an array of 8-bit pixels or a PIL image, turned the way its camera was held"""
     from PIL import Image
@@ -178,16 +196,21 @@ class Agent:
     second_try          True: a decision that is not well formed is handed back once, with what is wrong with it. False: it is
                         no decision, and the case is referred. The guard has the last word either way. With report=True also:
                         a look that ended without its list of lesions is asked for the list once
+    model_decides       True: no limit has the last word. The model's own decision goes out, checked against nothing that was measured on
+                        validation cases (`own_word`), and the result says so. The probabilities stay recalibrated as the limits file has it
     system              the instructions
     report              True: the model first looks at the image itself, before any tool has spoken, and at the end writes a report
                         from what it saw and what the tools measured (report.py). Two more turns for every case, and a third
                         where second_try asks for the list"""
 
     def __init__(self, llm, tools, see_image=True, max_turns=6, require_validated=False, hand_back_reasoning=True, second_try=False,
-                 system=SYSTEM, report=False, triage_first=False):
+                 system=SYSTEM, report=False, triage_first=False, model_decides=False):
         self.llm, self.tools = llm, [tools] if isinstance(tools, MedicalTool) else list(tools)
         self.see_image, self.max_turns, self.require_validated, self.system = see_image, max_turns, require_validated, system
         self.hand_back_reasoning, self.second_try, self.report, self.triage_first = hand_back_reasoning, second_try, report, triage_first
+        self.model_decides = model_decides
+        if model_decides and require_validated:
+            raise ValueError('model_decides: no limit has a say then, and require_validated=True asks for limits that have the last one')
         if report and not see_image:
             raise ValueError('report: the model has to look at the image itself, and see_image=False keeps it from it')
         if report and system is SYSTEM:
@@ -208,7 +231,7 @@ class Agent:
                              % R.listed([t.name for t in self.first]))
         self.signs, self.questions, self.mild = R.to_look_for(self.tools)
         open_ = [t.name for t in self.tools if t.findings and getattr(t, 'limits', True) is None]
-        if open_ and not require_validated:
+        if open_ and not require_validated and not model_decides:
             warnings.warn('no limits for %s: its findings go out on the word of the language model alone. For trying things out only; '
                           'calibrate the tool on validation cases first.' % ', '.join(open_), stacklevel=2)
 
@@ -386,27 +409,34 @@ class Agent:
         """What goes out, once the guard has had the last word. decision: check_decision's, or None; answers and verdicts:
         of the tools that were called; seen: what the model noted before they spoke; marks: {tool: its marks} of the tools that
         mark lesions. Whoever asked the model (run above, or the MCP server) ends a case here."""
-        action, present, why = guard(decision, verdicts, self.validated, self.require_validated, any(UNLIKE in a for a in answers.values()),
-                                     R.unexplained(seen, verdicts, self.mild))
+        strange = any(UNLIKE in a for a in answers.values())
+        if self.model_decides:
+            action, present, why = own_word(decision, verdicts, strange, seen, self.mild)
+            verdicts = dict.fromkeys(verdicts)                   # the rule has no say, so the result names no verdict of it
+        else:
+            action, present, why = guard(decision, verdicts, self.validated, self.require_validated, strange, R.unexplained(seen, verdicts, self.mild))
         absent = sorted(set(self.findings) - set(present)) if action == 'report' else []
-        return dict(case_id=case_id, action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated,
-                    model=decision, findings=self.summary(answers, verdicts), verdicts=verdicts, tool_answers=answers, **({} if marks is None else dict(marks=marks)))
+        return dict(case_id=case_id, action=action, findings_present=present, findings_absent=absent, why=why, validated=self.validated and not self.model_decides,
+                    model=decision, findings=self.summary(answers, verdicts, 'refer' if action == 'refer' else present), verdicts=verdicts, tool_answers=answers,
+                    **({} if marks is None else dict(marks=marks)))
 
-    def summary(self, answers, verdicts):
+    def summary(self, answers, verdicts, went_out=()):
         """One entry per finding of the tools that answered, in numbers (what a table or a result card needs):
         finding, tool, probability, interval [low, high] or None, level (of the interval, in percent), verdict,
         limits [absent up to, present from] or None, by ('interval' or 'probability'), validated; variance and deviation (its root)
-        where the tool tells them, and unlike=True where it says that the case is unlike those it knows: the numbers say nothing then."""
+        where the tool tells them, and unlike=True where it says that the case is unlike those it knows: the numbers say nothing then.
+        Where the model decides: no limits, and decided = 'present', 'absent' or 'refer', from went_out: 'refer', or the findings that are present."""
         out = []
         for tool in self.tools:
             for f in (answers.get(tool.name) or {}).get('findings', []):
-                how = ((getattr(tool, 'limits', None) or {}).get('findings') or {}).get(f['finding'])
+                how = None if self.model_decides else ((getattr(tool, 'limits', None) or {}).get('findings') or {}).get(f['finding'])
                 by = tool.by if how else None
                 key = next((k for k in f if k.startswith('interval_')), None)
                 out.append(dict(finding=f['finding'], tool=tool.name, probability=f['probability'], interval=f[key] if key else None,
                                 level=int(key.split('_')[1]) if key else None, verdict=verdicts.get(f['finding']),
                                 limits=list(how['limits'][by]) if how else None, by=by, validated=bool(how and tool.validated),
                                 **(dict(variance=f['variance'], deviation=f['standard_deviation']) if 'variance' in f else {}),
+                                **(dict(decided='refer' if went_out == 'refer' else 'present' if f['finding'] in went_out else 'absent') if self.model_decides else {}),
                                 **(dict(unlike=True) if UNLIKE in answers[tool.name] else {})))
         return out
 
@@ -420,6 +450,7 @@ class Agent:
         what += [NO_TOOL, OTHER_CASE, NO_CASE, ANOTHER]
         what += [self.llm.AFTER_A_TOOL] if self.first and self.report and hasattr(self.llm, 'AFTER_A_TOOL') else []      # its turns in words follow a tool's answer there
         what += [MARKED, LOOK_FIRST] + ([R.MARK_FIRST, R.MARK_AGAIN, R.LOOK_MARKED, R.BROKEN, R.SHOWN, R.NOTHING, R.UNSHOWN, R.again([], True)] if self.report else []) if self.first else []
+        what += ['model_decides'] if self.model_decides else []
         if self.triage_first and self.first:
             from .triage import words
             what += ['triage_first_v4'] + words()

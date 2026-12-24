@@ -63,8 +63,8 @@ trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 × 1,024 wit
 binary `"suspicious lesion"` map — 0.728 pooled binary Dice / 0.573 IoU on IDRiD test samples, 0 false blobs on clean normal eyes).
 Under the **MedRAX-style triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`; inspired by
 tool-using agents such as [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968)),
-the Bayesian DR classifier runs first; MedGemma 2 then inspects the photograph and classifier output and **decides itself whether to trigger the binary localizer** (no hardcoded localization threshold) or skip it on clean/OOD eyes. The calibrated Bayesian classifier's 95 % credible
-interval and safety guard decide whether to report or refer to a doctor.
+the Bayesian DR classifier runs first; MedGemma 2 then inspects the photograph and classifier output and **decides itself whether to trigger the binary localizer** (no hardcoded localization threshold) or skip it on clean/OOD eyes. In the app MedGemma also
+decides whether to report or refer to a doctor, and no limit overrules it; with `online.sh` the classifier's limits keep the last word.
 
 ```bash
 export FUNDUS_DR=/the/folder/of/the/weights        # with fundus_lesions_pretrained.safetensors (fetched automatically by install.py)
@@ -76,7 +76,7 @@ present (and `install.py` downloads it automatically from Hugging Face during in
 
 Optional 4-class continual-learning cards (`lesions_bayesian.yaml` and `lesions_deterministic.yaml`) are also kept below for comparison:
 
-- **The marks decide nothing.** Report or refer stays with the classifier's limits, MedGemma and the guard. A mark tells
+- **The marks decide nothing.** Report or refer stays with MedGemma, and outside the app with the classifier's limits and the guard too. A mark tells
   MedGemma where to look; a lesion it then sees clearly there counts like one it found by itself.
 - **The network** is a U-Net on a ResNet-34 with 24 million weights. It reads the round field of the photograph at 1,024 x 1,024
   pixels and gives one map per kind of lesion. A mark is a patch of pixels that touch, where the mean probability reaches the

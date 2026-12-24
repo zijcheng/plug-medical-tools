@@ -41,7 +41,7 @@ PORT = 47800                                                     # of the page, 
 IDLE = 600                                                       # seconds without an image after which MedGemma 2 leaves the memory
 MODEL = 'medgemma-2-E4B-it'
 BUSY = 'The app is being installed or updated at this moment.'
-NO_LIMITS = 'This classifier has no limits yet, so every image goes to a doctor. Validation cases set them, with: medgemma-tools calibrate'
+MODEL_DECIDES = 'MedGemma decides. No validated limit checks its decision, and how often it is right has not been measured.'
 MARKS = 'lesions.yaml'                                           # beside the card of a classifier: the card of a tool that marks where lesions are
 NO_MARKS = 'The tool that marks lesions is not installed (its weights are not there), so the image is read without marks.'
 # How llama.cpp runs MedGemma 2: as in the README, which says why
@@ -173,16 +173,16 @@ def tools_of(card):
     a tool that reads another field of a case than its image (the page of the app gives it nothing else)."""
     from .agent import Agent
     from .cards import tool_from_card
-    tool = tool_from_card(card, show_limits=False)               # MedGemma decides without them; the guard checks its decision against them
+    tool = tool_from_card(card, show_limits=False)               # MedGemma decides, and no limit has a say: `serve`
     if getattr(tool, 'first', False):
-        raise ValueError("%s marks lesions, and the app needs the card of a classifier: its findings and limits decide what goes out. A card named %s "
+        raise ValueError("%s marks lesions, and the app needs the card of a classifier: its findings are what is decided on. A card named %s "
                          "beside the classifier's is taken in by itself." % (tool.name, MARKS))
     marker, brought = marker_of(card)
     tools = [tool] if marker is None else [marker, tool]
     other = [t.name for t in tools if getattr(t, 'input', 'image') != 'image']
     if other:
         raise ValueError('a case of the app is an image; these tools read another field of the case: %s' % ', '.join(other))
-    Agent(None, tools, require_validated=True, second_try=True, report=True)             # no model is asked here: what an agent refuses is said now
+    Agent(None, tools, model_decides=True, second_try=True, report=True)             # no model is asked here: what an agent refuses is said now
     return tools, brought
 
 
@@ -218,8 +218,7 @@ def foot_of(home, tool, settings, marker=None, lacking=False):
     lacking: such a card is there, its weights are not), an update that went wrong, and which version this is"""
     e, version, failed = html.escape, settings.get('version'), home / 'update.txt'
     lines = [one.card['notes'] for one in (tool, marker) if one is not None and one.card.get('notes')]
-    if not tool.limits:
-        lines.append(NO_LIMITS)
+    lines.append(MODEL_DECIDES)
     if lacking:
         lines.append(NO_MARKS)
     if failed.is_file():
@@ -253,7 +252,7 @@ def serve(home, owner=None, browser=True, engine=Engine):
         write(home / 'engine.json', dict(address=medgemma.address, pid=medgemma.process.pid, app=os.getpid()))
         tools, brought = tools_of(settings['tool'])
         tool, marker = tools[-1], tools[0] if len(tools) > 1 else None          # the marker first: MedGemma asks it first, and is shown its marks
-        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), tools, require_validated=True, second_try=True, report=True, triage_first=True)
+        agent = Agent(OpenAIServer(medgemma.address + '/v1', MODEL), tools, model_decides=True, second_try=True, report=True, triage_first=True)
         read_one = agent.run
 
         def run(*case, **how):
@@ -305,8 +304,7 @@ def serve(home, owner=None, browser=True, engine=Engine):
         threading.Thread(target=watch, daemon=True).start()
         write(home / 'running.json', dict(address=address, owner=owner))
         print('%s runs, with %s. Its page in the browser:\n  %s\nTo end it, press Quit on the page, or Ctrl-C here, or close this window.'
-              % (NAME, tool.name if marker is None else '%s and %s' % (marker.name, tool.name), address), *[] if tool.limits else [NO_LIMITS],
-              *[NO_MARKS] if brought and marker is None else [], sep='\n', flush=True)
+              % (NAME, tool.name if marker is None else '%s and %s' % (marker.name, tool.name), address), *[NO_MARKS] if brought and marker is None else [], sep='\n', flush=True)
         if browser:
             open_browser(address)
         httpd.serve_forever()
