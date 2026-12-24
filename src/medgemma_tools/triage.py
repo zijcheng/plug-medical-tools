@@ -1,7 +1,9 @@
-"""Uncertainty-guided triage-first pipeline with isolated visual review (arXiv:2509.13234) and calibrated Bayesian uncertainty referral.
+"""Uncertainty-guided triage-first pipeline with isolated visual review and calibrated Bayesian uncertainty referral.
 
 Inspired by tool-using medical agents such as MedRAX (arXiv:2502.02673) and MedAgent-Pro (arXiv:2503.18968). The fixed order
 below is not theirs: in MedRAX the language model chooses its tools itself, and neither runs a classifier first as a triage.
+The look at the image is kept apart from the numbers because a result in the prompt pulls what a model sees (measured in arXiv:2509.13234,
+which proposes no such pipeline either).
 
 Order of a case (Policy A):
     1. Classifier FIRST (triage): Bayesian probability mean, 95% credible interval (CI), variance, OOD check, validated rule verdict.
@@ -22,6 +24,13 @@ Call the classifier first to triage the case. If asked to call a lesion localiza
 - doctor_reads: no, a doctor must look at the image. Choose it when what you see disagrees with a tool, when a tool is not certain enough, when the image is of poor quality or shows something the tools do not cover, and whenever you are in doubt: a missed disease is worse than an unneeded reading.
 For a final diagnosis put every finding the tools report into exactly one of the two lists: findings_present if it is there, findings_absent if it is not. Only the findings of the tools belong there, never the lesions you saw; name those in the reason. Never invent a number."""
 
+# What the model is told on the way
+TRIAGE = 'Case %s: one %s. Call %s first to triage the case.'
+CALL_FIRST = 'Call %s first.'
+FLAGGED = 'The classifier flagged this case for closer visual review. Call %s to locate suspicious lesion regions.'
+WEIGH_NOW = 'Weigh the tool results and the image, then call submit_decision.'
+WEIGH_BOTH = ' Weigh both and call submit_decision.'
+
 
 def triage_notes(seen, marked=False):
     """Summary of the model's visual review for the synthesis step in triage-first mode."""
@@ -32,6 +41,12 @@ def triage_notes(seen, marked=False):
         return 'In your visual review of the %s, you saw no lesion. Weigh the tool results and the image, then call submit_decision.' % kind
     return 'In your visual review of the %s, you noted:\n%s\nWeigh the tool results and the image, then call submit_decision.' % (
         kind, '\n'.join('- %s there: %s%s' % ('clearly' if s['clear'] else 'possibly', s['sign'], ', ' + s['place'] if s['place'] else '') for s in seen))
+
+
+def words():
+    """all that this order tells the model besides what agent.py and report.py say: results made with other words are not the same run"""
+    one = [dict(sign='s', place='p', clear=clear) for clear in (True, False)]
+    return [TRIAGE_SYSTEM, TRIAGE, CALL_FIRST, FLAGGED, WEIGH_NOW, WEIGH_BOTH] + [triage_notes(seen, marked) for seen in (None, [], one) for marked in (False, True)]
 
 
 def should_localize(verdicts, answers):
@@ -100,7 +115,7 @@ def run_triage_first(agent, case, on_turn=None):
     clf_names = [t.name for t in classifiers]
     clf_schemas = [t.schema() for t in classifiers]
     system_prompt = TRIAGE_SYSTEM if agent.report and agent.system is R.WEIGH else agent.system
-    triage_prompt = 'Case %s: one %s. Call %s first to triage the case.' % (case['id'], modality, R.listed(clf_names))
+    triage_prompt = TRIAGE % (case['id'], modality, R.listed(clf_names))
     messages = [{'role': 'system', 'content': system_prompt}, {'role': 'user', 'content': content + [{'type': 'text', 'text': triage_prompt}]}]
     for turn in range(2):
         calls = turn_of(messages, agent.llm(messages, clf_schemas), turn, 'triage')
@@ -114,7 +129,7 @@ def run_triage_first(agent, case, on_turn=None):
         missing = [n for n in clf_names if n not in answers]
         if not missing or turn:
             break
-        messages.append({'role': 'user', 'content': [{'type': 'text', 'text': 'Call %s first.' % R.listed(missing)}]})
+        messages.append({'role': 'user', 'content': [{'type': 'text', 'text': CALL_FIRST % R.listed(missing)}]})
 
     # Step 2: Selective binary localization SECOND (Policy A: only if NOT OOD and classifier flagged positive, uncertain/refer, or unvalidated)
     flagged = should_localize(verdicts, answers)
@@ -122,7 +137,7 @@ def run_triage_first(agent, case, on_turn=None):
     if active_first:
         mark_names = [t.name for t in active_first]
         mark_schemas = [t.schema() for t in active_first]
-        messages.append({'role': 'user', 'content': [{'type': 'text', 'text': 'The classifier flagged this case for closer visual review. Call %s to locate suspicious lesion regions.' % R.listed(mark_names)}]})
+        messages.append({'role': 'user', 'content': [{'type': 'text', 'text': FLAGGED % R.listed(mark_names)}]})
         for turn in range(2):
             calls = turn_of(messages, agent.llm(messages, mark_schemas), turn, 'mark')
             if on_turn:
@@ -161,9 +176,9 @@ def run_triage_first(agent, case, on_turn=None):
         told = [R.NOTHING % name if not marks[name] else R.shown(by_name[name], answers[name]) if name in pictures else R.unshown(by_name[name], answers[name]) for name in marks]
         follow_text = ' '.join(told + [triage_notes(seen, bool(pictures))])
     elif pictures and shown:
-        follow_text = MARKED % '; '.join('%s (%s)' % (name, by_name[name].legend()) for name in pictures) + ' Weigh both and call submit_decision.'
+        follow_text = MARKED % '; '.join('%s (%s)' % (name, by_name[name].legend()) for name in pictures) + WEIGH_BOTH
     else:
-        follow_text = 'Weigh the tool results and the image, then call submit_decision.'
+        follow_text = WEIGH_NOW
     messages.append({'role': 'user', 'content': follow_content + [{'type': 'text', 'text': follow_text}]})
     decision_start = len(messages) - 1
     for turn in range(max(2, agent.max_turns - 2)):
