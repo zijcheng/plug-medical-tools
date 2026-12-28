@@ -34,7 +34,7 @@ import webbrowser
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from .install import (NAME, Stopped, alive, command_with, default_home, end_left_behind, end_process, end_running, has_weights, hold, of_mac, of_ours, read,
+from .install import (NAME, Stopped, alive, command_with, default_home, end_left_behind, end_process, end_running, hold, of_mac, of_ours, read,
                       take_over, update, write)
 
 PORT = 47800                                                     # of the page, where it is free: a bookmark holds from one start to the next
@@ -399,7 +399,7 @@ def main(argv=None):
         with lock:
             serve(home, a.owner, browser=not a.no_browser)
     except Exception as failed:
-        card, back = read(home / 'settings.json').get('tool') or '', home / ('eye' if has_weights(home) else 'practice') / 'tool.yaml'
+        card, back = read(home / 'settings.json').get('tool') or '', home / 'practice' / 'tool.yaml'
         fail((str(failed) if isinstance(failed, Stopped) else '%s could not start. %s: %s' % (NAME, type(failed).__name__, failed))
              + ('\n\nIt was started with your classifier %s. To go back to the one it came with:\n%s' % (card, command_with(home, '--tool "%s"' % back))
                 if of_ours(home, card) is None and back.is_file() else ''))

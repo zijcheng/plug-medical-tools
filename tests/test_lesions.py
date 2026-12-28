@@ -36,10 +36,14 @@ def module(name):
 L, C = module('lesions'), module('fundus_crop')
 
 
-def photograph(height=900, width=1200, row=430, column=640, radius=400):
+def photograph_pixels(height=900, width=1200, row=430, column=640, radius=400, surround=0):
     rows, columns = np.ogrid[:height, :width]
     disc = (rows - row) ** 2 + (columns - column) ** 2 <= radius ** 2
-    return Image.fromarray(np.where(disc[:, :, None], np.uint8(COLOUR), np.uint8(0)))
+    return np.where(disc[:, :, None], np.uint8(COLOUR), np.uint8(surround)), disc
+
+
+def photograph(height=900, width=1200, row=430, column=640, radius=400):
+    return Image.fromarray(photograph_pixels(height, width, row, column, radius)[0])
 
 
 @pytest.fixture
@@ -83,6 +87,43 @@ def test_the_network_has_the_weights_counted_on_paper():
         assert network.eval()(torch.zeros(1, 3, 64, 96)).shape == (1, 4, 64, 96)
 
 
+def around(side, radius):
+    return abs(side - 2 * radius) <= 6
+
+
+def test_the_crop_is_the_round_field_in_the_middle_of_a_square():
+    pixels, disc = photograph_pixels(900, 1200, 430, 640, 400)
+    pixels[430:450, 640:670] = (12, 6, 5)                                    # a dark spot inside: part of the field, however dark
+    pixels[20:60, 20:200] = 255                                             # a label beside it
+    out = C.field(pixels)
+    assert out.shape[0] == out.shape[1] and around(out.shape[0], 400)
+    rows, columns = np.nonzero(out.sum(2) > 0)
+    assert abs((rows.min() + rows.max()) / 2 - out.shape[0] / 2) <= 2 and abs((columns.min() + columns.max()) / 2 - out.shape[0] / 2) <= 2
+    assert 0.985 * disc.sum() <= len(rows) <= disc.sum() and not (out == 255).any()
+    spot = (out == (12, 6, 5)).all(2)
+    assert spot.sum() == 20 * 30 and (out[rows, columns] == COLOUR).all(1).sum() == len(rows) - 20 * 30
+
+
+def test_a_field_cut_off_above_and_below_keeps_its_shape():
+    pixels, _ = photograph_pixels(600, 1000, 300, 500, 400)
+    out = C.field(pixels)
+    assert out.shape[0] == out.shape[1] and around(out.shape[0], 400)
+    lit = np.nonzero(out.sum((1, 2)))[0]
+    assert len(lit) == 600 and abs(lit.min() - (out.shape[0] - 1 - lit.max())) <= 1
+
+
+def test_a_surround_that_is_not_quite_black():
+    pixels, _ = photograph_pixels(900, 1200, 430, 640, 400, surround=14)
+    assert around(C.field(pixels).shape[0], 400)
+
+
+@pytest.mark.parametrize('pixels', [np.full((300, 400, 3), 120, np.uint8), np.zeros((300, 400, 3), np.uint8),
+                                    np.random.RandomState(0).randint(90, 200, (300, 400, 3), dtype=np.uint8)], ids=['one colour', 'black', 'no dark around it'])
+def test_without_a_dark_surround_the_picture_is_taken_whole(pixels):
+    out = C.field(pixels)
+    assert out.shape == (400, 400, 3) and (out[50:350] == pixels).all() and not out[:50].any() and not out[350:].any()
+
+
 def test_the_crop_as_numbers_is_the_crop():
     pixels = np.asarray(photograph())
     where = C.place(pixels)
@@ -117,7 +158,7 @@ def test_the_deterministic_card_marks_where_the_network_says_so(folder):
     tool = tool_from_card(folder / 'lesions_deterministic.yaml')
     sys.modules['lesions'].SIDE = 64
     assert isinstance(tool, SegmentationTool) and tool.kinds == KINDS and tool.first and (tool.cut, tool.smallest, tool.told, tool.limits) == (0.5, 1, 3, None)
-    assert tool.modality == load_card(folder / 'tool.yaml')['modality']      # the classifier's: together they read one kind of image
+    assert tool.modality == 'colour fundus photograph'
     read = tool.read({'id': '1', 'image': photograph()})
     # so the first and the third kind are marked, each as one mark that is the whole square of the field: 800 x 800 of 1,200 x 900
     # pixels, its middle at the middle of the disc

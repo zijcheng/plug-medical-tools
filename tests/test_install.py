@@ -123,8 +123,8 @@ def test_what_is_to_be_typed_can_be_typed_on_that_system(monkeypatch):
         typed = I.line_with('--anyway'), I.command_with(home, '--stop'), I.because('CERTIFICATE_VERIFY_FAILED')
     assert typed[0] == '& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1))) --anyway'
     assert typed[1].startswith('& "a folder') and typed[1].endswith('medgemma-tools.exe" app --stop') and 'once in the browser' in typed[2] and 'curl' not in typed[2]
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')                # and the README shows the same two lines
-    assert typed[0].replace('--anyway', '--eye OWNER/NAME') in readme and I.SCRIPTS + '/install.sh | sh -s -- --eye OWNER/NAME' in readme
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8')                # and the README shows the install lines
+    assert I.SCRIPTS + '/install.sh | sh' in readme and I.SCRIPTS + '/install.ps1' in readme
 
 
 def test_what_a_virus_scanner_still_reads_is_renamed_a_moment_later(monkeypatch):
@@ -269,20 +269,19 @@ def on(monkeypatch, system='Darwin', chip='arm64', mac='27.0', gb=16, free=100):
     monkeypatch.setattr(I, 'cached', lambda name: [])
 
 
-@pytest.mark.parametrize('laptop, eye, why', [
-    (dict(chip='x86_64'), False, 'a Mac with an Intel chip'),
-    (dict(system='FreeBSD', chip='amd64'), False, 'This is FreeBSD amd64'),
-    (dict(mac='13.6'), False, 'macOS 14 or newer; this Mac has 13.6'),
-    (dict(mac='14.5'), True, 'macOS 15 or newer'),
-    (dict(gb=8), False, '8 GB of memory(.|\\n)*--anyway'),
-    (dict(system='Windows', chip='AMD64'), False, 'lacks the Visual C\\+\\+ runtime(.|\n)*vc_redist.x64.exe'),
-    (dict(free=5), False, 'too little room on this disk: 5.0 GB are free, and the app still needs 8.4 GB'),
+@pytest.mark.parametrize('laptop, why', [
+    (dict(chip='x86_64'), 'a Mac with an Intel chip'),
+    (dict(system='FreeBSD', chip='amd64'), 'This is FreeBSD amd64'),
+    (dict(mac='13.6'), 'macOS 14 or newer; this Mac has 13.6'),
+    (dict(gb=8), '8 GB of memory(.|\\n)*--anyway'),
+    (dict(system='Windows', chip='AMD64'), 'lacks the Visual C\\+\\+ runtime(.|\n)*vc_redist.x64.exe'),
+    (dict(free=5), 'too little room on this disk: 5.0 GB are free, and the app still needs 8.4 GB'),
 ])
-def test_a_laptop_that_cannot_run_it_is_told_before_anything_is_fetched(tmp_path, monkeypatch, laptop, eye, why):
+def test_a_laptop_that_cannot_run_it_is_told_before_anything_is_fetched(tmp_path, monkeypatch, laptop, why):
     on(monkeypatch, **laptop)
     monkeypatch.setenv('SYSTEMROOT', str(tmp_path))                          # a Windows without anything in it
     with pytest.raises(I.Stopped, match=why):
-        I.check_laptop(tmp_path / 'home', eye)
+        I.check_laptop(tmp_path / 'home')
 
 
 def test_what_is_there_already_needs_no_room(tmp_path, monkeypatch):
@@ -428,8 +427,7 @@ def laptop(tmp_path, monkeypatch):
             did.append(name)
             return gives
         return do
-    for name, gives in (('get_package', home / 'venv' / 'bin' / 'python'), ('make_practice', home / 'practice' / 'tool.yaml'), ('get_eye', home / 'eye' / 'tool.yaml'),
-                        ('get_lesion_model', home / 'eye' / I.LESIONS_MODEL[0]),
+    for name, gives in (('get_package', home / 'venv' / 'bin' / 'python'), ('make_practice', home / 'practice' / 'tool.yaml'),
                         ('get_engine', home / 'llama' / I.BUILD / 'llama-server'), ('get_model', dict(model='m', eyes='e')), ('make_icon', ('the icon', 'there')), ('check_laptop', None)):
         monkeypatch.setattr(I, name, part(name, gives))
     monkeypatch.setattr(I, 'default_home', lambda: home)
@@ -532,17 +530,6 @@ def test_a_classifier_of_ones_own_outlives_an_update(laptop, capsys):
     assert I.read(home / 'settings.json')['tool'].endswith('practice%stool.yaml' % os.sep) and str(own) in said and 'app --tool' in said and said in capsys.readouterr().out
 
 
-def test_half_an_eye_classifier_is_none(laptop):
-    home, did = laptop
-    (home / 'eye').mkdir()
-    (home / 'eye' / 'weights_s3.pt').write_bytes(b'')
-    I.install(home)
-    assert 'make_practice' in did and 'get_eye' not in did
-    (home / 'eye' / 'limits.json').write_text('{}', encoding='utf-8')
-    I.install(home)
-    assert 'get_eye' in did and I.read(home / 'settings.json')['environment'] == dict(FUNDUS_DR=str(home / 'eye'))
-
-
 def test_the_app_is_there_without_its_icon(laptop, monkeypatch, capsys):
     home, did = laptop
     monkeypatch.setattr(I, 'make_icon', lambda *a: (_ for _ in ()).throw(I.Stopped('The icon could not be made')))
@@ -560,193 +547,9 @@ def test_a_card_is_copied_only_where_something_is_new(tmp_path):
     assert I.copy_card(source, folder) and (folder / 'tool.yaml').read_text(encoding='utf-8') == 'b' and (folder / 'weights.pt').exists()
 
 
-def test_the_weights_of_the_eye_classifier_come_from_a_folder(tmp_path, monkeypatch):
-    home, weights, ran = tmp_path / 'home', tmp_path / 'weights', []
-    shutil.copytree(ROOT / 'examples' / 'fundus', home / 'source' / 'examples' / 'fundus', ignore=shutil.ignore_patterns('*.npz', '*.json', '__pycache__'))
-    weights.mkdir()
-    (weights / 'weights_s3.pt').write_bytes(DATA)
-    monkeypatch.setattr(I, 'run', lambda command, trouble, **how: ran.append((command, how['env'].get('FUNDUS_DR'))))
-    with pytest.raises(I.Stopped, match='holds no limits.json'):
-        I.get_eye(home, 'python', str(weights), None)
-    (weights / 'limits.json').write_text('{}', encoding='utf-8')
-    card = I.get_eye(home, 'python', str(weights), None)
-    assert card == home / 'eye' / 'tool.yaml' and card.is_file() and (home / 'eye' / 'weights_s3.pt').read_bytes() == DATA
-    assert ran == [(['python', *I.ALONE, home / 'eye' / 'limits.py'], str(home / 'eye'))]                       # the limits are made for this machine
-    shutil.rmtree(weights)
-    I.get_eye(home, 'python', None, None)                                    # an update: the weights are there
-    assert (home / 'eye' / 'weights_s3.pt').read_bytes() == DATA
-
-
-@pytest.fixture
-def eye(tmp_path, monkeypatch):
-    """(the folder of the app, its eye classifier with all three files, a folder for newer weights)"""
-    home, newer = tmp_path / 'home', tmp_path / 'newer'
-    shutil.copytree(ROOT / 'examples' / 'fundus', home / 'source' / 'examples' / 'fundus', ignore=shutil.ignore_patterns('*.npz', '*.json', '__pycache__'))
-    monkeypatch.setattr(I, 'run', lambda *a, **how: None)
-    for folder in (home / 'eye', newer):
-        folder.mkdir()
-    for name in I.WEIGHTS:
-        (home / 'eye' / name).write_text('old ' + name, encoding='utf-8')
-    return home, home / 'eye', newer
-
-
-def test_new_weights_do_not_go_by_old_limits(eye):
-    home, folder, newer = eye
-    files = lambda: {name: (folder / name).read_text(encoding='utf-8').split()[0] for name in I.WEIGHTS if (folder / name).is_file()}      # noqa: E731
-    (newer / 'weights_s3.pt').write_text('new weights', encoding='utf-8')
-    with pytest.raises(I.Stopped, match='newer holds no limits.json'):
-        I.get_eye(home, 'python', str(newer), None)
-    assert files() == dict.fromkeys(I.WEIGHTS, 'old')                        # and the classifier that was there is whole
-    (newer / 'limits.json').write_text('new limits', encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert files() == {'weights_s3.pt': 'new', 'limits.json': 'new'}         # what the old network knew would stop every start of the new one
-    (folder / 'tool.known.npz').write_text('made here', encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert files()['tool.known.npz'] == 'made'                               # the same weights: it still holds
-    assert (newer / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights' and not (home / 'eye.new').exists()
-
-
-def test_weights_that_are_trained_on_where_they_are_do_not_change_the_app(eye):
-    home, folder, newer = eye
-    for name in I.WEIGHTS[:2]:
-        (newer / name).write_text('new ' + name, encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    (folder / 'tool.known.npz').write_text('made here', encoding='utf-8')
-    (newer / 'weights_s3.pt').write_text('trained on', encoding='utf-8')     # saved into the same file, as torch.save does
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt'
-    I.get_eye(home, 'python', str(newer), None)
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'trained on' and not (folder / 'tool.known.npz').exists()
-
-
-def test_the_weights_may_come_from_where_they_are(eye):
-    home, folder, _ = eye
-    I.get_eye(home, 'python', str(folder), None)
-    assert [(folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS] == ['old ' + name for name in I.WEIGHTS]
-
-
-def download(to, name, text):
-    """as Hugging Face's program does it: a new file takes the name, and a note beside it says what it is"""
-    notes = to / '.cache' / 'huggingface' / 'download'
-    notes.mkdir(parents=True, exist_ok=True)
-    (notes / (name + '.incomplete')).write_text(text, encoding='utf-8')
-    os.replace(notes / (name + '.incomplete'), to / name)
-    (notes / (name + '.metadata')).write_text('which version', encoding='utf-8')
-
-
-def test_limits_without_their_weights_change_nothing(eye, monkeypatch):
-    """a repository that holds limits.json, and no weights yet: its limits must not vouch for the weights that are there"""
-    home, folder, _ = eye
-    monkeypatch.setattr(I, 'run', lambda command, trouble, **how: download(home / 'eye.new', 'limits.json', 'limits of others') if command[0] == 'hf' else None)
-    with pytest.raises(I.Stopped, match='OWNER/OTHER holds no weights_s3.pt'):
-        I.get_eye(home, 'python', 'OWNER/OTHER', ['hf'])
-    assert [(folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS] == ['old ' + name for name in I.WEIGHTS]
-
-
-def test_weights_from_hugging_face_are_gathered_beside_the_old_ones(eye, monkeypatch):
-    home, folder, _ = eye
-    asked = []
-
-    def run(command, trouble, **how):
-        if command[0] == 'hf':
-            to = Path(command[command.index('--local-dir') + 1])
-            asked.append((command[2], sorted(f for f in os.listdir(to) if f != '.cache')))
-            for name in I.WEIGHTS[:len(asked)]:
-                download(to, name, 'new ' + name)
-            if len(asked) == 1:
-                raise I.Stopped('no network')
-    monkeypatch.setattr(I, 'run', run)
-    with pytest.raises(I.Stopped, match='no network'):
-        I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8').startswith('old')
-    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    assert asked == [('OWNER/NAME', ['from.txt', 'weights_s3.pt'])] * 2      # it is shown the weights that are there: what has not changed is not fetched again
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8').startswith('new') and not (folder / 'tool.known.npz').exists()
-
-
-def marks_in(folder):
-    return {name: (folder / name).read_text(encoding='utf-8') for name in I.MARKER if (folder / name).is_file()}
-
-
-def test_an_update_that_is_stopped_while_the_marks_are_compared_takes_nothing_away(eye, monkeypatch):
-    home, folder, newer = eye
-    for name in I.WEIGHTS[:2]:
-        (newer / name).write_text('new ' + name, encoding='utf-8')
-    (folder / 'lesions.pt').write_text('marks', encoding='utf-8')
-    (newer / 'lesions.pt').write_text('other marks', encoding='utf-8')
-    whole = I.checksum
-
-    def stopped_at_the_marks(path):
-        if path.name == 'lesions.pt':                                         # Ctrl-C while that file is read
-            raise I.Stopped('stopped')
-        return whole(path)
-    monkeypatch.setattr(I, 'checksum', stopped_at_the_marks)
-    with pytest.raises(I.Stopped, match='stopped'):
-        I.get_eye(home, 'python', str(newer), None)
-    # the classifier that was there is whole: its limits and the images it knows were not taken away before the new set is in
-    assert {name: (folder / name).read_text(encoding='utf-8') for name in I.WEIGHTS} == {name: 'old ' + name for name in I.WEIGHTS} and marks_in(folder) == {'lesions.pt': 'marks'}
-    monkeypatch.setattr(I, 'checksum', whole)
-    I.get_eye(home, 'python', str(newer), None)                              # the same line again goes on from there
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt' and not (folder / 'tool.known.npz').exists() and marks_in(folder) == {'lesions.pt': 'other marks'}
-
-
-def test_the_tool_that_marks_lesions_comes_from_the_folder_of_the_weights_if_it_is_there(eye, capsys):
-    home, folder, newer = eye
-    for name in I.WEIGHTS[:2]:
-        (newer / name).write_text('new ' + name, encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert marks_in(folder) == {} and '%s holds no lesions.pt' % newer in capsys.readouterr().out      # the page of the app will say that it reads without marks
-    (newer / 'lesions.limits.json').write_text('limits of no weights', encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert marks_in(folder) == {} and 'holds no lesions.pt' in capsys.readouterr().out       # limits alone are of other weights
-    (newer / 'lesions.pt').write_text('marks', encoding='utf-8')
-    (newer / 'lesions.limits.json').write_text('their limits', encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert marks_in(folder) == {'lesions.pt': 'marks', 'lesions.limits.json': 'their limits'} and 'lesions.pt' not in capsys.readouterr().out
-    assert (folder / 'weights_s3.pt').read_text(encoding='utf-8') == 'new weights_s3.pt' and (newer / 'lesions.pt').is_file()
-    (newer / 'lesions.limits.json').unlink()
-    I.get_eye(home, 'python', str(newer), None)
-    assert marks_in(folder) == {'lesions.pt': 'marks', 'lesions.limits.json': 'their limits'}       # the same weights: their limits still hold
-    (newer / 'lesions.pt').write_text('other marks', encoding='utf-8')
-    I.get_eye(home, 'python', str(newer), None)
-    assert marks_in(folder) == {'lesions.pt': 'other marks'}                 # the limits of the old ones would stop every start of the app
-    (folder / 'lesions.limits.json').write_text('made here', encoding='utf-8')
-    (newer / 'lesions.pt').unlink()
-    I.get_eye(home, 'python', str(newer), None)
-    I.get_eye(home, 'python', None, None)                                    # a place without marks, and an update, take none away
-    assert marks_in(folder) == {'lesions.pt': 'other marks', 'lesions.limits.json': 'made here'} and not (home / 'eye.new').exists()
-
-
-def test_the_tool_that_marks_lesions_comes_from_hugging_face_if_it_is_there(eye, monkeypatch):
-    home, folder, _ = eye
-    holds, asked = list(I.WEIGHTS[:2]), []
-
-    def run(command, trouble, **how):
-        if command[0] == 'hf':
-            to = Path(command[command.index('--local-dir') + 1])
-            asked.append((sorted(f for f in os.listdir(to) if f != '.cache'), [command[n + 1] for n, word in enumerate(command) if word == '--include']))
-            for name in holds:
-                download(to, name, 'new ' + name)
-    monkeypatch.setattr(I, 'run', run)
-    (folder / 'lesions.pt').write_text('old marks', encoding='utf-8')
-    (folder / 'lesions.limits.json').write_text('their limits', encoding='utf-8')
-    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    # it is asked for the marks too, and shown the ones that are there. It holds none: they stay, with their limits
-    assert asked == [(['from.txt', 'lesions.pt', 'weights_s3.pt'], list(I.WEIGHTS + I.MARKER))]
-    assert marks_in(folder) == {'lesions.pt': 'old marks', 'lesions.limits.json': 'their limits'}
-    holds.append('lesions.limits.json')
-    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    assert marks_in(folder) == {'lesions.pt': 'old marks', 'lesions.limits.json': 'their limits'}   # limits of marks it does not hold are of others
-    holds.append('lesions.pt')
-    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])
-    assert marks_in(folder) == {'lesions.pt': 'new lesions.pt', 'lesions.limits.json': 'new lesions.limits.json'}
-    holds.remove('lesions.limits.json')
-    I.get_eye(home, 'python', 'OWNER/NAME', ['hf'])                          # what it fetches takes the name: here the same weights again
-    assert marks_in(folder) == {'lesions.pt': 'new lesions.pt', 'lesions.limits.json': 'new lesions.limits.json'}
-
-
 def test_the_cards_of_the_app_are_known_whatever_way_leads_to_them(tmp_path):
     home = tmp_path / 'on the larger disk'
-    for name in ('eye', 'practice', 'mine'):
+    for name in ('practice', 'mine'):
         (home / name).mkdir(parents=True)
         (home / name / 'tool.yaml').write_text('', encoding='utf-8')
     ways = [home]
@@ -757,65 +560,8 @@ def test_the_cards_of_the_app_are_known_whatever_way_leads_to_them(tmp_path):
         pass
     for one in ways:
         for other in ways:
-            assert I.of_ours(one, other / 'eye' / 'tool.yaml') == dict(FUNDUS_DR=str(one / 'eye')) and I.of_ours(one, str(other / 'practice' / 'tool.yaml')) == {}
+            assert I.of_ours(one, str(other / 'practice' / 'tool.yaml')) == {}
             assert I.of_ours(one, other / 'mine' / 'tool.yaml') is None and I.of_ours(one, '') is None
-
-
-def test_a_folder_with_weights_is_named_from_where_the_line_is_typed(laptop, tmp_path, monkeypatch):
-    """install.sh has gone into the folder of the app by then"""
-    home, did = laptop
-    asked = []
-    monkeypatch.setattr(I, 'get_eye', lambda home, python, eye, hf: asked.append((eye, hf)) or home / 'eye' / 'tool.yaml')
-    monkeypatch.setattr(I, 'sign_in', lambda home, uv: ['hf'])
-    (tmp_path / 'documents' / 'weights').mkdir(parents=True)
-    monkeypatch.setenv('MEDGEMMA_TOOLS_FROM', str(tmp_path / 'documents'))
-    I.install(home, 'weights')
-    assert I.read(home / 'settings.json')['eye_source'] == str(tmp_path / 'documents' / 'weights')
-    I.install(home, 'OWNER/NAME')
-    assert I.read(home / 'settings.json')['eye_source'] == 'OWNER/NAME'
-    assert asked == [(str(tmp_path / 'documents' / 'weights'), None), ('OWNER/NAME', ['hf'])]
-    with pytest.raises(I.Stopped, match='neither a folder nor a repository'):
-        I.install(home, 'weightz')
-    if os.name != 'nt':
-        script = (ROOT / 'install.sh').read_text(encoding='utf-8')
-        assert script.index('MEDGEMMA_TOOLS_FROM=$(pwd') < script.index('cd "$home"') and 'export MEDGEMMA_TOOLS_FROM' in script
-
-
-def test_an_update_refreshes_the_remembered_eye_source_and_falls_back_when_offline(laptop, monkeypatch):
-    home, did = laptop
-    (home / 'eye').mkdir()
-    for name in I.WEIGHTS[:2]:
-        (home / 'eye' / name).write_bytes(b'w')
-    I.write(home / 'settings.json', dict(tool=str(home / 'eye' / 'tool.yaml'), eye_source='OWNER/NAME'))
-    asked = []
-
-    def fake_eye(h, py, where, hf):
-        asked.append((where, hf))
-        return home / 'eye' / 'tool.yaml'
-    monkeypatch.setattr(I, 'get_eye', fake_eye)
-    monkeypatch.setattr(I, 'signed_in', lambda h, uv: ['hf'])
-    I.install(home)
-    assert asked == [('OWNER/NAME', ['hf'])] and I.read(home / 'settings.json')['eye_source'] == 'OWNER/NAME'
-    assert not (home / 'update.txt').exists()
-
-    # offline or error during refresh: keeps existing local weights cleanly and records a note
-    asked.clear()
-
-    def offline_eye(h, py, where, hf):
-        asked.append((where, hf))
-        if where:
-            raise I.Stopped('no network')
-        return home / 'eye' / 'tool.yaml'
-    monkeypatch.setattr(I, 'get_eye', offline_eye)
-    I.install(home)
-    assert asked == [('OWNER/NAME', ['hf']), (None, None)]
-    assert 'OWNER/NAME' in (home / 'update.txt').read_text(encoding='utf-8')
-
-    # not signed in: skips remote fetch without failing
-    asked.clear()
-    monkeypatch.setattr(I, 'signed_in', lambda h, uv: None)
-    I.install(home)
-    assert asked == [(None, None)] and not (home / 'update.txt').exists()
 
 
 def test_the_icon_is_drawn_for_every_system(tmp_path):

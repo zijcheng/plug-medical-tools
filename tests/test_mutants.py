@@ -110,23 +110,6 @@ MUTANTS = [
     ('mcp_server.py', "result_card(dict(case['result'], pictures=pictures) if pictures else case['result'], image=case['thumb'])", "result_card(case['result'], image=case['thumb'])",
      'test_mcp_server.py', 'the page of a case lacks the picture with the marks'),
     ('mcp_server.py', "MARKS_SHOWN if self.show_image else ''", 'MARKS_SHOWN', 'test_mcp_server.py', 'Claude is told of a picture with marks that it is not sent'),
-    ('install.py', "            with suppress(OSError):                              # and those of the tool that marks lesions\n                os.link(folder / MARKER[0], new / MARKER[0])\n", '',
-     'test_install.py', 'the marks that are there are fetched again'),
-    ('install.py', "            if not (new / '.cache' / 'huggingface' / 'download' / (MARKER[0] + '.metadata')).is_file():", '            if False:', 'test_install.py',
-     'limits of marks from elsewhere vouch for the marks that are there'),
-    ('install.py', '        if not (new / MARKER[0]).is_file():                      # limits of marks', '        if False:                      # limits of marks', 'test_install.py',
-     'limits of marks are taken without their weights'),
-    ('install.py', '        if other_marks:', '        if False:', 'test_install.py', 'new marks are held to the limits of the old ones'),
-    ('install.py', """        other_marks = (new / MARKER[0]).is_file() and not (marks.is_file() and checksum(marks) == checksum(new / MARKER[0]))
-        if others:
-            for name in WEIGHTS[1:]:                             # what was made for other weights
-                (folder / name).unlink(missing_ok=True)
-""", """        if others:
-            for name in WEIGHTS[1:]:
-                (folder / name).unlink(missing_ok=True)
-        other_marks = (new / MARKER[0]).is_file() and not (marks.is_file() and checksum(marks) == checksum(new / MARKER[0]))
-""", 'test_install.py', 'an update stopped while the marks are compared has taken away what the old classifier knows'),
-    ('install.py', '        for name in WEIGHTS + MARKER:\n', '        for name in WEIGHTS:\n', 'test_install.py', 'the marks never reach the folder of the app'),
     ('app.py', "    if marks.get('checkpoint') and not Path(within(marks, marks['checkpoint'])).is_file():\n        return None, True\n", '', 'test_app.py',
      'a card of marks without its weights stops the app'),
     ('app.py', '[tool] if marker is None else [marker, tool]', '[tool]', 'test_app.py', 'the app leaves out the tool that marks lesions'),
@@ -342,8 +325,6 @@ MUTANTS = [
     ('offline.py', '        if predict.mc_dropout:\n', '        if False:\n', 'test_offline.py', 'the phone draws nothing because a second tool uses the network'),
     ('cli.py', 'require_validated=a.require_validated, second_try=a.second_try,', 'require_validated=False, second_try=a.second_try,', 'test_phone.py', '--require-validated does nothing'),
     ('cli.py', 'a.key, a.online, a.public_url)\n    except NoTunnel', 'a.key, a.online)\n    except NoTunnel', 'test_phone.py', '--public-url does nothing'),
-    ('../../examples/fundus/fundus.py', "    square.save(buffer, 'JPEG', quality=95)", "    square.save(buffer, 'PNG')", 'test_fundus.py', 'photographs are read that were not stored as those of the validation'),
-    ('../../examples/fundus/fundus.py', '.resize((256, 256), Image.LANCZOS)', '.resize((256, 256), Image.BILINEAR)', 'test_fundus.py', 'photographs are made smaller by another filter than those of the validation'),
     ('agent.py', 'strange, R.unexplained(seen, verdicts, self.mild))', 'strange, ())', 'test_report.py', 'what the model saw before the number does not count once it gives in to the number'),
     ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['sign'] not in mild]", 'test_report.py', 'a lesion it was not sure of sends a case to a doctor'),
     ('report.py', "return [s['sign'] for s in seen if s['clear'] and s['sign'] not in mild]", "return [s['sign'] for s in seen if s['clear']]", 'test_report.py', 'a few microaneurysms send every case to a doctor'),
@@ -385,9 +366,7 @@ MUTANTS = [
     ('app.py', 'if not updating or updating[-1].poll() is not None:', 'if True:', 'test_app.py', 'Update pressed twice installs twice at once'),
     ('app.py', '            tools_of(card)                                       # before it is kept: one that cannot be used would stop every later start\n', '            pass\n', 'test_app.py', 'a card that cannot be used is kept'),
     ('app.py', "    if other:\n        raise ValueError('a case of the app is an image;", "    if False:\n        raise ValueError('a case of the app is an image;", 'test_app.py', 'the app keeps a card whose tool reads no image'),
-    ('install.py', 'if not ((new if where else folder) / name).is_file()]', 'if not (folder / name).is_file() and not (new / name).is_file()]', 'test_install.py', 'new weights go by old limits'),
-    ('install.py', "            for name in WEIGHTS[1:]:                             # what was made for other weights\n                (folder / name).unlink(missing_ok=True)\n", '            pass\n', 'test_install.py', 'new weights are held to what the old ones know'),
-    ('install.py', '        if eye or of_ours(home, own) is not None:\n', '        if eye or home in own.parents:\n', 'test_install.py', "one's own classifier goes because of the folder it is in"),
+    ('install.py', '        if of_ours(home, own) is not None:\n', '        if home in own.parents:\n', 'test_install.py', "one's own classifier goes because of the folder it is in"),
     ('install.py', '    end_left_behind(home)\n    if ended:\n', '    if ended:\n', 'test_install.py', 'a number stays that --stop would end, whoever has it by now'),
     ('install.py', 'if app is not None and app.exists():', 'if app is not None:', 'test_install.py', 'an app whose icon was moved is not started'),
     ('app.py', 'if (a.stop or a.tool) and busy():', 'if False:', 'test_app.py', 'a classifier named during an update is lost'),
@@ -401,10 +380,6 @@ MUTANTS = [
     ('app.py', '            if cases.unread():', '            if False:', 'test_app.py', 'Update ends the app while an image is being read'),
     ('app.py', "'-lv', '1'", "'-lv', '2'", 'test_app.py', 'words about an image stay in a file'),
     ('app.py', '            lock = take_over(home) ', '            lock = None ', 'test_app.py', 'an app that is still loading keeps the classifier before'),
-    ('app.py', "home / ('eye' if has_weights(home) else 'practice') / 'tool.yaml'", "home / 'eye' / 'tool.yaml'", 'test_app.py', 'the way back leads to a classifier that is not there'),
-    ('install.py', 'shutil.copyfile(Path(where) / name, new / name)', 'os.link(Path(where) / name, new / name)', 'test_install.py', 'weights that are trained on change the app'),
-    ('install.py', '                os.link(folder / WEIGHTS[0], new / WEIGHTS[0])', '                pass', 'test_install.py', 'the same line again fetches 1 GB again'),
-    ('install.py', "            if not (new / '.cache' / 'huggingface' / 'download' / (WEIGHTS[0] + '.metadata')).is_file():", '            if False:', 'test_install.py', 'limits of other weights vouch for those that are there'),
     ('report.py', "        if not short or short not in known and re.match(r'(none|no|not|nothing)\\b|(normal|healthy|n a)$', short):", "        if not short or short == 'none':", 'test_report.py', '"no lesions" is taken for a lesion'),
     ('segment.py', 'labels[k], n = ndimage.label(mean[k] >= cut, structure=np.ones((3, 3)))', 'labels[k], n = ndimage.label(mean[k] >= cut)', 'test_segment.py', 'pixels that touch by a corner are two marks'),
     ('segment.py', 'ndimage.label(mean[k] >= cut,', 'ndimage.label(mean[k] > cut,', 'test_segment.py', 'a pixel at the cut is not marked'),

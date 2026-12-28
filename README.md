@@ -71,19 +71,8 @@ PyTorch is there already. Another package it needs is added with
 `~/.medgemma-tools/uv pip install --python ~/.medgemma-tools/venv NAME`, in PowerShell with
 `& "$env:LOCALAPPDATA\medgemma-tools\uv.exe" pip install --python "$env:LOCALAPPDATA\medgemma-tools\venv" NAME`.
 
-**The eye classifier and pretrained binary lesion localizer** of [`examples/fundus`](examples/fundus). It looks at photographs of the retina for one disease, diabetic
-retinopathy, moderate or worse, and is for non-commercial use only. Beside it comes a public MIT-licensed **pretrained binary fundus lesion localizer**
-([`lesions.yaml`](examples/fundus/lesions.yaml), using [`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`](https://huggingface.co/ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d), downloaded automatically during install/Update) that outlines suspicious lesion regions to guide MedGemma 2 where to look whenever the Bayesian classifier flags a case as positive or uncertain (and is skipped on clearly normal eyes). Optional 4-class continual-learning cards ([`lesions_bayesian.yaml`](examples/fundus/lesions_bayesian.yaml), [`lesions_deterministic.yaml`](examples/fundus/lesions_deterministic.yaml)) are also included. The classifier weights are not public. Whoever may read
-them names the place on Hugging Face where they are, or a folder, and is asked to sign in (on a Mac it needs macOS 15):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.sh | sh -s -- --eye OWNER/NAME
-```
-
-In PowerShell: `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/zijcheng/plug-medical-tools/main/install.ps1))) --eye OWNER/NAME`
-
-The app remembers that `--eye` source so future clicks on **Update** (or re-runs of the install line) automatically fetch updated classifier and segmentator weights while you remain signed in. If you installed before the lesion segmentator was added, run the `--eye OWNER/NAME` line once to pull its weights. The sign-in stays on the laptop, where every program of Hugging Face looks for it: `token` and `stored_tokens` in the folder
-`.cache/huggingface` in your home folder. Delete both files to end it.
+**The fundus lesion localizer and segmentators** of [`examples/fundus`](examples/fundus). A public MIT-licensed **pretrained binary fundus lesion localizer**
+([`lesions.yaml`](examples/fundus/lesions.yaml), using [`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`](https://huggingface.co/ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d)) outlines suspicious lesion regions to guide MedGemma 2 where to look alongside a retinal classifier card, and optional 4-class continual-learning cards ([`lesions_bayesian.yaml`](examples/fundus/lesions_bayesian.yaml), [`lesions_deterministic.yaml`](examples/fundus/lesions_deterministic.yaml)) are also included. *(The earlier binary yes/no referable diabetic retinopathy classifier was retired; a five-grade DR classifier is in training.)*
 
 ### Remove the app
 
@@ -460,7 +449,7 @@ have pages of their own ([on a phone](docs/phone.md), [from Claude](docs/claude.
 | [`examples/02_pytorch_bayesian.py`](examples/02_pytorch_bayesian.py) | A PyTorch network with Monte Carlo dropout; limits after further training |
 | [`examples/03_medgemma.py`](examples/03_medgemma.py) | MedGemma 2 itself |
 | [`examples/card/`](examples/card) | A tool described in YAML, for the command line |
-| [`examples/fundus/`](examples/fundus) | A real one: a Bayesian ViT-B/14 for fundus photographs and a network that marks the lesions in them, with the preparation of their images (the weights are not public) |
+| [`examples/fundus/`](examples/fundus) | A real one: networks that mark retinal lesions in fundus photographs, with the preparation of their images |
 
 ## Tests
 

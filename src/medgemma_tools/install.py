@@ -9,7 +9,7 @@ and nothing else:
     source/, venv/      the files of this repository; this package with PyTorch and what else it needs
     llama/              llama.cpp, the program that runs MedGemma 2
     models/             MedGemma 2 with 4 bits a weight, 6.2 GB
-    practice/, eye/     the classifier: its card, its weights, its limits
+    practice/           the practice classifier: its card, its weights, its limits
     settings.json       where all this is, for app.py, which starts it
 
 The same line again goes on where it was stopped, or brings the newest version: what is there and right is not fetched again.
@@ -66,9 +66,6 @@ LESIONS_MODEL = ('fundus_lesions_pretrained.safetensors', 'model.safetensors', 1
 REST = 2 << 30                                                   # bytes of everything else, with room to unpack it
 
 ALONE = ('-I', '-X', 'utf8')                                     # Python without what else is on this laptop, and with every letter a folder's name may hold
-HF = 'huggingface_hub==2.8.0'                                    # its program hf signs in and fetches; only for a classifier that is not public
-WEIGHTS = ('weights_s3.pt', 'limits.json', 'tool.known.npz')     # what examples/fundus lacks. Without the last one it answers a picture of anything
-MARKER = ('lesions.pt', 'lesions.limits.json')                   # of its tool that marks lesions (lesions.yaml): taken along where the place of the weights holds them
 STOP = threading.Event()                                         # set when one part has failed or Ctrl-C was pressed: the others end too
 
 
@@ -193,16 +190,10 @@ def end_process(home, wait=15):
 
 
 def of_ours(home, card):
-    """What a card names, if it is one of the two the app comes with; None for any other. The folder may be reached through a link"""
-    for name, variables in (('eye', dict(FUNDUS_DR=str(home / 'eye'))), ('practice', {})):
-        if Path(card).resolve() == (home / name / 'tool.yaml').resolve():
-            return variables
+    """What a card names, if it is the practice classifier the app comes with; None for any other. The folder may be reached through a link"""
+    if card and Path(card).resolve() == (home / 'practice' / 'tool.yaml').resolve():
+        return {}
     return None
-
-
-def has_weights(home):
-    """whether the eye classifier is there. Its card alone is none: `get_eye` puts that down first"""
-    return all((home / 'eye' / name).is_file() for name in WEIGHTS[:2])
 
 
 def end_left_behind(home):
@@ -481,7 +472,7 @@ def run(command, trouble, **how):
     return said
 
 
-def get_package(home, uv, eye):
+def get_package(home, uv):
     """this repository -> source/, and the package with what it needs -> venv/. Returns the path of its Python"""
     source, new = home / 'source', home / 'source.new'
     shutil.rmtree(new, ignore_errors=True)
@@ -498,7 +489,7 @@ def get_package(home, uv, eye):
         run([uv, 'venv', '--quiet', '--python', PYTHON, 'venv'], 'The Python environment could not be made', **how)
     run([uv, 'pip', 'install', '--quiet', '--python', python, '--compile-bytecode', '--constraint', 'source/laptop.txt', '--build-constraint', 'source/laptop.txt', '--reinstall-package', 'medgemma-tools']
         + (['--torch-backend', 'cpu'] if platform.system() == 'Linux' else [])       # or it brings 3 GB for NVIDIA cards
-        + ['./source[%s]' % ('fundus' if eye else 'torch')], 'The Python packages could not be installed', **how)
+        + ['./source[torch]'], 'The Python packages could not be installed', **how)
     return python
 
 
@@ -530,86 +521,6 @@ def make_practice(home, python, again=True):
             run([python, *ALONE, '-m', 'medgemma_tools.cli', step, card, '--cases', table], trouble, **how)
         run([python, *ALONE, '-m', 'medgemma_tools.app', '--pick-examples', card], trouble, **how)
     return card
-
-
-def signed_in(home, uv):
-    """The hf command if this user is already signed in to Hugging Face; None otherwise (never prompts)"""
-    hf, how = [str(uv), 'tool', 'run', '--quiet', '--python', PYTHON, '--from', HF, 'hf'], dict(env=clean(home))
-    try:
-        if subprocess.run(hf + ['auth', 'whoami'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **how).returncode == 0:
-            return hf
-    except OSError:
-        pass
-    return None
-
-
-def sign_in(home, uv):
-    """To Hugging Face, unless this user is signed in: it shows a code and opens the browser. The sign-in is kept where that program keeps it"""
-    found = signed_in(home, uv)
-    if found is not None:
-        return found
-    hf, how = [str(uv), 'tool', 'run', '--quiet', '--python', PYTHON, '--from', HF, 'hf'], dict(env=clean(home))
-    print('The weights of this classifier are not public. Sign in to Hugging Face with an account that may read them.', flush=True)
-    try:
-        keys = open('CONIN$' if os.name == 'nt' else '/dev/tty', encoding='utf-8')      # the first script comes in where the keys would
-    except OSError:
-        raise Stopped('There is no window here to sign in to Hugging Face. Start the line in a terminal.') from None
-    with keys:
-        if subprocess.run(hf + ['auth', 'login'], stdin=keys, **how).returncode:
-            raise Stopped('The sign-in to Hugging Face did not work. The same line again asks once more.')
-    return hf
-
-
-def get_eye(home, python, where, hf):
-    """The classifier of examples/fundus for whoever may have its weights. where: a folder that holds them, a repository on Hugging Face
-    (OWNER/NAME), or None: they were fetched before. Returns its card. The weights of the tool that marks lesions (MARKER) come from the
-    same place, if it holds them; a place without them takes none away."""
-    folder, new, note = home / 'eye', home / 'eye.new', home / 'eye.new' / 'from.txt'
-    copy_card(home / 'source' / 'examples' / 'fundus', folder)
-    if where:                                                    # gathered first: old limits must not vouch for new weights
-        if hf is None or not note.is_file() or note.read_text(encoding='utf-8') != where:       # else a download that was stopped goes on
-            shutil.rmtree(new, ignore_errors=True)
-        new.mkdir(exist_ok=True)
-        note.write_text(where, encoding='utf-8')
-        if hf is not None:
-            with suppress(OSError):                              # it is shown the weights that are there, and fetches the 1 GB only if its own are others: then a new file takes this name
-                os.link(folder / WEIGHTS[0], new / WEIGHTS[0])
-            with suppress(OSError):                              # and those of the tool that marks lesions
-                os.link(folder / MARKER[0], new / MARKER[0])
-            run(hf + ['download', where, '--local-dir', new] + [word for name in WEIGHTS + MARKER for word in ('--include', name)], 'The weights could not be fetched', env=clean(home))
-            if not (new / '.cache' / 'huggingface' / 'download' / (WEIGHTS[0] + '.metadata')).is_file():
-                (new / WEIGHTS[0]).unlink(missing_ok=True)       # it has no such file there: these are the old weights still, and the limits beside them are of others
-            if not (new / '.cache' / 'huggingface' / 'download' / (MARKER[0] + '.metadata')).is_file():
-                (new / MARKER[0]).unlink(missing_ok=True)        # the same for the marks: these are the ones that were there
-        for name in WEIGHTS + MARKER if hf is None else ():
-            if (Path(where) / name).is_file():
-                shutil.copyfile(Path(where) / name, new / name)  # no second name for the same file: they may be trained on where they are
-        if not (new / MARKER[0]).is_file():                      # limits of marks without their weights are of others
-            (new / MARKER[1]).unlink(missing_ok=True)
-    lacking = [name for name in WEIGHTS[:2] if not ((new if where else folder) / name).is_file()]
-    if lacking:
-        raise Stopped('%s holds no %s.' % (where or folder, ' and no '.join(lacking)))
-    if where:
-        weights, marks = folder / WEIGHTS[0], folder / MARKER[0]
-        # Both are compared before anything is taken away: reading a file can be stopped (Ctrl-C), and between taking away what
-        # belongs to the old weights and bringing in the new set nothing may stand that can
-        others = not weights.is_file() or checksum(weights) != checksum(new / WEIGHTS[0])
-        other_marks = (new / MARKER[0]).is_file() and not (marks.is_file() and checksum(marks) == checksum(new / MARKER[0]))
-        if others:
-            for name in WEIGHTS[1:]:                             # what was made for other weights
-                (folder / name).unlink(missing_ok=True)
-        if other_marks:
-            (folder / MARKER[1]).unlink(missing_ok=True)         # of the marks that were there: beside the new ones it would stop every start
-        for name in WEIGHTS + MARKER:
-            if (new / name).is_file():
-                rename(new / name, folder / name)
-        shutil.rmtree(new, ignore_errors=True)
-    run([python, *ALONE, folder / 'limits.py'], 'The limits of the classifier could not be set', env=clean(home, FUNDUS_DR=str(folder)))
-    if not (folder / WEIGHTS[2]).is_file():
-        say('  Note: %s holds no %s, so the classifier answers a picture of anything. examples/fundus/README.md says how to make it.' % (where or folder, WEIGHTS[2]))
-    if not (folder / MARKER[0]).is_file():
-        say('  Note: %s holds no %s, so the images are read without marks of where lesions are. examples/fundus/README.md says what it is.' % (where or folder, MARKER[0]))
-    return folder / 'tool.yaml'
 
 
 # ------------------------------------------------------------------------------------- the icon
@@ -728,13 +639,13 @@ def memory():
         return None
 
 
-def check_laptop(home, eye=False, anyway=False):
+def check_laptop(home, anyway=False):
     """Stopped where this laptop cannot run the app, before anything large is fetched"""
     kind, has = machine(), memory()
     if kind not in ENGINES:
         raise Stopped('This app needs a Mac with an Apple chip (M1 or newer), or a PC with Windows or Linux. This is %s.' % ('a Mac with an Intel chip' if kind[0] == 'Darwin' else ' '.join(kind)))
-    if kind[0] == 'Darwin' and int(platform.mac_ver()[0].split('.')[0] or 0) < (15 if eye else 14):
-        raise Stopped('This app needs macOS %d or newer; this Mac has %s.' % (15 if eye else 14, platform.mac_ver()[0]))
+    if kind[0] == 'Darwin' and int(platform.mac_ver()[0].split('.')[0] or 0) < 14:
+        raise Stopped('This app needs macOS 14 or newer; this Mac has %s.' % platform.mac_ver()[0])
     if has is not None and has < 11 << 30 and not anyway:
         raise Stopped('This laptop has %.0f GB of memory. MedGemma 2 fills 7 GB alone, so the app needs 16. To try it all the same:\n  %s' % (has / (1 << 30), line_with('--anyway')))
     if kind[0] == 'Windows':
@@ -842,16 +753,10 @@ def update(home):
         return subprocess.Popen(command, env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
 
 
-def install(home, eye=None, anyway=False):
-    """Everything -> home. eye: where the weights of examples/fundus are. Returns (what to open, where the icon is)"""
+def install(home, anyway=False):
+    """Everything -> home. Returns (what to open, where the icon is)"""
     before, now = read(home / 'settings.json'), version()
-    if eye:
-        folder = Path(os.environ.get('MEDGEMMA_TOOLS_FROM') or '.').absolute() / Path(eye).expanduser()
-        if not folder.is_dir() and not re.fullmatch(r'[\w.-]+/[\w.-]+', eye):
-            raise Stopped('--eye %s is neither a folder nor a repository on Hugging Face (OWNER/NAME).' % eye)
-        eye = str(folder) if folder.is_dir() else eye
-    has_eye = bool(eye) or has_weights(home)
-    check_laptop(home, has_eye, anyway or bool(before))          # where it is installed it has been running
+    check_laptop(home, anyway or bool(before))          # where it is installed it has been running
     uv = home / ('uv.exe' if os.name == 'nt' else 'uv')
     if not uv.is_file():
         raise Stopped('Start install.sh or install.ps1: it fetches uv first, which is not in %s.' % home)
@@ -861,49 +766,19 @@ def install(home, eye=None, anyway=False):
     with one:
         say('%s goes into %s: about 7 GB, nearly all of it MedGemma 2.\n'
             'MedGemma 2 is Google\'s, under terms of its own: %s\nInstalling it means that you accept them. Ctrl-C stops; the same line goes on from there.\n' % (NAME, home, TERMS))
-        saved = before.get('eye_source') if has_eye else None
-        refresh, hf, eye_source = None, None, eye or saved
-        if eye:
-            hf = sign_in(home, uv) if not Path(eye).is_dir() else None
-        elif saved:
-            if Path(saved).is_dir():
-                refresh = saved
-            elif re.fullmatch(r'[\w.-]+/[\w.-]+', saved):
-                hf = signed_in(home, uv)
-                refresh = saved if hf is not None else None
         with take_over(home):
-            return put_together(home, uv, before, now, eye, has_eye, hf, refresh=refresh, eye_source=eye_source)
+            return put_together(home, uv, before, now)
 
 
-def put_together(home, uv, before, now, eye, has_eye, hf, refresh=None, eye_source=None):
+def put_together(home, uv, before, now):
     """what `install` does once it has the folder to itself"""
-    kind = 'the eye classifier' if has_eye else 'a practice classifier'
+    kind = 'a practice classifier'
 
     def classifier():
-        python = get_package(home, uv, has_eye)
-        if has_eye:
-            if eye is None and refresh:
-                try:
-                    card = get_eye(home, python, refresh, hf)
-                except Stopped as why:
-                    if STOP.is_set():
-                        raise
-                    note = 'Could not refresh the eye classifier and segmentator weights from %s (%s); kept the ones already installed.' % (refresh, why)
-                    say('  Note: ' + note)
-                    (home / 'update.txt').write_text(note, encoding='utf-8')
-                    card = get_eye(home, python, None, None)
-            else:
-                card = get_eye(home, python, eye, hf)
-            try:
-                get_lesion_model(home)
-            except Stopped as why:
-                if STOP.is_set():
-                    raise
-                say('  Note: could not fetch the pretrained lesion localizer (%s); the eye classifier still runs without it.' % why)
-        else:
-            card = make_practice(home, python, again=not now or now != before.get('version'))
+        python = get_package(home, uv)
+        card = make_practice(home, python, again=not now or now != before.get('version'))
         own = Path(before.get('tool') or card)
-        if eye or of_ours(home, own) is not None:
+        if of_ours(home, own) is not None:
             return python, card
         if own.is_file():                                        # a classifier of their own, named with `app --tool`: it is kept
             return python, own
@@ -918,8 +793,6 @@ def put_together(home, uv, before, now, eye, has_eye, hf, refresh=None, eye_sour
     named = of_ours(home, tool)
     settings = dict(engine=str(engine), **{k: str(v) for k, v in model.items()}, tool=str(tool), key=before.get('key') or secrets.token_urlsafe(18),
                     environment=(before.get('environment') or {}) if named is None else named, version=now)
-    if eye_source:
-        settings['eye_source'] = eye_source
     write(home / 'settings.json', settings)
     try:
         app, where = make_icon(home, python)
@@ -946,8 +819,6 @@ def start(home, app):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='install', description='Puts the app, MedGemma 2 and a classifier on this laptop.')
-    ap.add_argument('--eye', metavar='WHERE', help='with the eye classifier of examples/fundus, whose weights are not public: the repository on Hugging Face that holds them '
-                                                   '(OWNER/NAME; you are asked to sign in), or a folder')
     ap.add_argument('--anyway', action='store_true', help='also on a laptop with little memory')
     ap.add_argument('--no-start', action='store_true', help='do not start the app at the end')
     ap.add_argument('--from-page', action='store_true', help=argparse.SUPPRESS)      # `update` started it: nobody sees what it prints
@@ -959,7 +830,7 @@ def main(argv=None):
     trust()
     try:
         try:
-            app, where = install(home, a.eye, a.anyway)
+            app, where = install(home, a.anyway)
         finally:
             tidy(home)
     except KeyboardInterrupt:

@@ -349,15 +349,9 @@ def test_what_a_card_names_in_the_terminal_is_there_at_the_next_click(home, tmp_
     def fails(*args, **how):
         raise RuntimeError('it is gone')
     monkeypatch.setattr(A, 'serve', fails)
-    eye = home / 'eye'
-    eye.mkdir()
-    (eye / 'tool.yaml').write_text(CARD, encoding='utf-8')                   # an install of the eye classifier that got no weights leaves its card
-    for names, back in ((), practice), (I.WEIGHTS[:2], eye / 'tool.yaml'):
-        for name in names:
-            (eye / name).write_bytes(b'')
-        with pytest.raises(SystemExit) as ended:
-            A.main([])
-        assert 'with your classifier %s' % (mine / 'tool.yaml') in str(ended.value) and str(ended.value).endswith('app --tool "%s"' % back)      # the way back
+    with pytest.raises(SystemExit) as ended:
+        A.main([])
+    assert 'with your classifier %s' % (mine / 'tool.yaml') in str(ended.value) and str(ended.value).endswith('app --tool "%s"' % practice)      # the way back
     monkeypatch.setattr(A, 'serve', lambda *a, **k: None)
     A.main(['--tool', str(practice)])
     assert I.read(home / 'settings.json')['environment'] == {} and I.read(home / 'settings.json')['tool'] == str(practice)
@@ -594,11 +588,11 @@ def test_the_laptop_is_kept_awake_while_an_image_is_read(tmp_path, monkeypatch):
 
 
 def test_medgemma_is_run_as_everywhere_else():
-    """the README and the script of the eye classifier give llama.cpp the same options"""
+    """the README and the app give llama.cpp the same options"""
     def flags(words):
         return {tuple(w for w in words[i:i + 2] if not w.startswith('-') or w == words[i]) for i in range(len(words)) if words[i].startswith('-')}
-    script = (ROOT / 'examples' / 'fundus' / 'online.sh').read_text(encoding='utf-8').replace('\\\n', ' ').split('llama-server -hf ', 1)[1].split('\n')[0].split()
-    assert flags(A.OPTIONS) == flags(script) - {('--port', '"$port"'), ('-lv', '2')}
+    readme = (ROOT / 'README.md').read_text(encoding='utf-8').replace('\\\n', ' ').split('llama-server -hf ', 1)[1].split('\n')[0].split()
+    assert flags(A.OPTIONS) == flags(readme) - {('--port', '8080')} and ('--image-max-tokens', '1120') in flags(A.OPTIONS)
 
 
 # ------------------------------------------------------------------ the pictures to try

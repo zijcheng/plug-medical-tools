@@ -1,78 +1,40 @@
-# A fundus photograph as a case
+# Fundus lesion localizer and segmentators
 
-A Bayesian DINOv2 ViT-B/14 that reads one colour photograph of the retina for diabetic retinopathy, moderate or worse.
-Every pass draws all 86 million weights; 30 passes give the 95 % interval. The draws are the same 30 for every photograph,
-so one that is read twice on the same machine gets the same numbers.
+Networks that mark where diabetic retinopathy lesions lie in a colour photograph of the retina, with the AutoMorph round-field crop (`fundus_crop.py`).
 
-**The weights are not in this repository.** The files here show what such a tool needs, and run it for whoever has the
-weights: a folder with `weights_s3.pt` and `limits.json`.
+*(The earlier binary yes/no referable diabetic retinopathy classifier was retired; a five-grade DR classifier is in training.)*
 
 ```bash
 pip install -e ".[fundus]"
 export FUNDUS_DR=/the/folder/of/the/weights        # Windows (PowerShell): $env:FUNDUS_DR = "C:\the\folder"
-python examples/fundus/limits.py                    # once: the limits that came with the weights, as this package reads them
-medgemma-tools known examples/fundus/tool.yaml --images /a/folder/of/fundus/photographs      # once: what the classifier knows, one photograph each of 100 people or more that it was not trained on
-medgemma-tools phone --tool examples/fundus/tool.yaml --llm mock
-```
-
-Leave out `--llm mock` to run MedGemma 2, once [it is installed](../../README.md#medgemma-2), and add `--online` for an
-address on the internet ([On a phone](../../docs/phone.md)). One command does both on a machine with 16 GB (macOS,
-Linux):
-
-```bash
-sh examples/fundus/online.sh                       # needs llama.cpp and cloudflared; Ctrl-C ends the page and the model
+medgemma-tools phone --tool examples/fundus/lesions.yaml --tool my_classifier/tool.yaml --triage-first --llm mock
 ```
 
 | | |
 |---|---|
-| [`tool.yaml`](tool.yaml) | The card |
-| [`fundus.py`](fundus.py) | The loader, and the preparation of an image: the crop to the round field, then the sizes the network was trained on |
-| [`fundus_crop.py`](fundus_crop.py) | The crop. **For non-commercial use only** ([why](#licence-of-the-crop)) |
-| [`limits.py`](limits.py) | Copies the limits that came with the weights. It refuses them where the file name of the weights, the passes, the finding or the allowed errors are others than the card's |
-| [`online.sh`](online.sh) | Starts [MedGemma 2 with 4 bits a weight](../../README.md#medgemma-2), then the page at an address on the internet |
+| [`fundus_crop.py`](fundus_crop.py) | The crop to the round field. **For non-commercial use only** ([why](#licence-of-the-crop)) |
 | [`lesions.yaml`](lesions.yaml) | Default **pretrained binary lesion localizer** (`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`, MIT, public): outlines suspicious regions to guide MedGemma 2 under `--triage-first` |
 | [`lesions_bayesian.yaml`](lesions_bayesian.yaml) | Optional 4-class continual-learning Bayesian segmentator (10 passes, private weights) |
 | [`lesions_deterministic.yaml`](lesions_deterministic.yaml) | Optional 4-class continual-learning deterministic segmentator (1 pass, private weights) |
 | [`lesions.py`](lesions.py) | Loaders for both the pretrained binary localizer (`load_pretrained`) and the 4-class continual-learning models (`load`) |
 
-## What a result says
-
-- **A report from two readers.** MedGemma 2 looks at the photograph first and notes the lesions it sees and where
-  (`signs` and `questions` in the card). Then the network reads the same photograph and gives the mean and the variance of its
-  30 passes. MedGemma weighs both and writes the report ([how](../../README.md#the-report)). Haemorrhages it saw clearly send
-  the photograph to a doctor, whatever the network says; microaneurysms or drusen alone do not.
-- **One disease only.** "Reported: nothing found" means: no moderate or worse diabetic retinopathy. An eye with another
-  disease, such as macular degeneration, can get the same answer.
-- **The limits hold for photographs like those of the validation, prepared in the same way.** `fundus.py` repeats that
-  preparation from its description. Where the original photographs of the validation are, set the limits through this
-  card, which replaces the copied ones: `medgemma-tools calibrate examples/fundus/tool.yaml --cases validation.csv`. If
-  they are on another kind of machine than the one that will read the cases, say on an NVIDIA card and not on a Mac, take
-  the line `seed` off the card on both: the same seed draws other weights there, and its limits are refused here.
-- **Any picture gets numbers**, and the uncertainty of the weights does not reliably notice that it shows no eye: 3 of 24
-  pictures of other things came back as free of the disease. That is what the step `known` above is for ([Images of
-  another kind](../../README.md#images-of-another-kind)). With 1,094 photographs of 828 people as the known ones it stopped
-  all 24, and with them 7 of 459 photographs of eyes from another hospital
-  ([Castillo Benítez et al. 2021](https://zenodo.org/records/4647952)). It is no check of quality: most photographs that
-  were too dark or half covered passed.
-
 ## Where the lesions are
 
-By default (`lesions.yaml`), the app uses a public MIT-licensed **pretrained binary fundus lesion localizer**
+By default (`lesions.yaml`), the localizer uses a public MIT-licensed **pretrained binary fundus lesion localizer**
 ([`ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d`](https://huggingface.co/ClementP/fundus-lesions-segmentation-unet_seresnext50_32x4d),
 trained on DDR, FGADR, IDRiD, MESSIDOR and Retinal-Lesions at 1,024 × 1,024 with Dice loss, collapsing `1 - p(background)` into a single
 binary `"suspicious lesion"` map — 0.728 pooled binary Dice / 0.573 IoU on IDRiD test samples, 0 false blobs on clean normal eyes).
-Under the **MedRAX-style triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app` and `online.sh`; inspired by
+Under the **MedRAX-style triage-first workflow** (`--triage-first`, enabled by default in `medgemma-tools app`; inspired by
 tool-using agents such as [MedRAX](https://arxiv.org/abs/2502.02673) and [MedAgent-Pro](https://arxiv.org/abs/2503.18968)),
-the Bayesian DR classifier runs first; MedGemma 2 then inspects the photograph and classifier output and **decides itself whether to trigger the binary localizer** (no hardcoded localization threshold) or skip it on clean/OOD eyes. In the app MedGemma also
-decides whether to report or refer to a doctor, and no limit overrules it; with `online.sh` the classifier's limits keep the last word.
+a classifier runs first; MedGemma 2 then inspects the photograph and classifier output and **decides itself whether to trigger the binary localizer** (no hardcoded localization threshold) or skip it on clean/OOD eyes. In the app MedGemma also
+decides whether to report or refer to a doctor, and no limit overrules it.
 
 ```bash
-export FUNDUS_DR=/the/folder/of/the/weights        # with fundus_lesions_pretrained.safetensors (fetched automatically by install.py)
-medgemma-tools phone --tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml --triage-first --llm mock
+export FUNDUS_DR=/the/folder/of/the/weights        # with fundus_lesions_pretrained.safetensors
+medgemma-tools phone --tool examples/fundus/lesions.yaml --tool my_classifier/tool.yaml --triage-first --llm mock
 ```
 
-`online.sh` and the app (`medgemma-tools app`) pick up `lesions.yaml` automatically whenever `fundus_lesions_pretrained.safetensors` is
-present (and `install.py` downloads it automatically from Hugging Face during install or Update with SHA-256 verification).
+The app (`medgemma-tools app`) picks up `lesions.yaml` automatically whenever it sits beside your classifier's card and `fundus_lesions_pretrained.safetensors` is present.
 
 Optional 4-class continual-learning cards (`lesions_bayesian.yaml` and `lesions_deterministic.yaml`) are also kept below for comparison:
 

@@ -20,7 +20,7 @@ then only calls the tool and decides. From Python: `from medgemma_tools.phone im
 `serve(Agent(MedGemma(), [classify_pneumonia], report=True))`.
 
 `--tool` takes several cards. With [a tool that marks lesions](../README.md#a-tool-that-marks-where-to-look) among them, say
-`--tool examples/fundus/lesions.yaml --tool examples/fundus/tool.yaml`, the page shows under the report the image as that tool
+`--tool examples/fundus/lesions.yaml --tool my_classifier/tool.yaml`, the page shows under the report the image as that tool
 marked it: a full line round a mark it is certain of, a broken line round one that is possible. Under the picture stands how many
 marks each kind has, and, folded, the marks one by one. The classifier's number comes after it.
 
