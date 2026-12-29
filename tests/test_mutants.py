@@ -653,7 +653,7 @@ MUTANTS = [
 
 
 def copy_with(tmp_path, file=None, old=None, new=None):
-    for folder in ('src', 'tests', 'examples', 'notebooks'):         # the package, its tests, and what the tests read
+    for folder in ('src', 'tests', 'examples', 'notebooks', 'docs'):       # the package, its tests, and what the tests read
         shutil.copytree(os.path.join(ROOT, folder), tmp_path / folder, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'cases', '.ipynb_checkpoints', '*.npz'))
     for name in ('README.md', 'pyproject.toml', 'LICENSE', 'install.sh', 'install.ps1', 'laptop.txt'):
         shutil.copy(os.path.join(ROOT, name), tmp_path / name)

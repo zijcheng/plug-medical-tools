@@ -1,6 +1,6 @@
 # From Claude, on a phone
 
-[plug-medical-tools](../README.md). The commands here need [the package](../README.md#install-the-package), in its folder; the app for a
+[plug-medical-tools](../README.md). The commands here need [the package](install.md#install-the-package), in its folder; the app for a
 laptop does not bring them.
 
 The same tools and the same guard with Claude in the place of MedGemma: the Claude app on a phone, the desktop app or
@@ -11,7 +11,7 @@ pip install -e ".[mcp]"
 medgemma-tools serve --tool tool.yaml --public-url https://the-address-of-your-machine
 ```
 
-`tool.yaml` is a card of yours, [calibrated](../README.md#command-line). From Python: `from medgemma_tools.mcp_server import serve`,
+`tool.yaml` is a card of yours, [calibrated](install.md#command-line). From Python: `from medgemma_tools.mcp_server import serve`,
 then `serve([classify_pneumonia], public_url=...)`.
 
 1. **An address on the internet.** Claude's servers call the connector, not the phone, so your machine needs an
@@ -32,7 +32,7 @@ Claude gets three kinds of tool: `new_case`, yours, and `submit_decision`.
   forgotten, and with a tool that marks lesions so does the image with the marks drawn in (at most 1,024 pixels a side),
   for the page of the case. `--show-image` sends Claude a copy to look at, as the agent shows MedGemma the image; the
   picture then leaves your machine.
-- **A tool that marks lesions is called first.** With [such a tool](../README.md#a-tool-that-marks-where-to-look) among yours, the
+- **A tool that marks lesions is called first.** With [such a tool](tools.md#a-tool-that-marks-where-to-look) among yours, the
   server answers no other tool of a case before it: Claude is told so, and a call out of turn gets an error that names the tool
   to call. Claude is told the marks in numbers (kind, place, probability, interval, certain or possible). With `--show-image` it
   is also sent the image with the marks drawn in; without it Claude is sent no picture. The page of the case shows that

@@ -1,6 +1,6 @@
 # On a phone
 
-[plug-medical-tools](../README.md). The commands here need [the package](../README.md#install-the-package), in its folder; the app for a
+[plug-medical-tools](../README.md). The commands here need [the package](install.md#install-the-package), in its folder; the app for a
 laptop does not bring them.
 
 The phone as screen and camera, the pipeline unchanged on your machine:
@@ -13,13 +13,13 @@ medgemma-tools phone --tool examples/card/tool.yaml --llm mock
 
 Leave out `--llm mock` to run MedGemma 2, and put a card of your own in the place of the example. It prints an
 address. Open it on a phone in the same network as the machine (the same Wi-Fi), choose or take a picture, and the page
-shows [a report](../README.md#the-report) when the agent has read it: what MedGemma 2 saw in the image itself, what your classifier
+shows [a report](results.md#the-report) when the agent has read it: what MedGemma 2 saw in the image itself, what your classifier
 measured, what follows from both, and what happens next. The guard has the last word. Under the report stands how it came
 about, step by step, down to every turn of the model word for word. `--no-report` leaves out the look and the report: MedGemma
 then only calls the tool and decides. From Python: `from medgemma_tools.phone import serve`, then
 `serve(Agent(MedGemma(), [classify_pneumonia], report=True))`.
 
-`--tool` takes several cards. With [a tool that marks lesions](../README.md#a-tool-that-marks-where-to-look) among them, say
+`--tool` takes several cards. With [a tool that marks lesions](tools.md#a-tool-that-marks-where-to-look) among them, say
 `--tool examples/fundus/lesions.yaml --tool my_classifier/tool.yaml`, the page shows under the report the image as that tool
 marked it: a full line round a mark it is certain of, a broken line round one that is possible. Under the picture stands how many
 marks each kind has, and, folded, the marks one by one. The classifier's number comes after it.
@@ -39,7 +39,7 @@ marks each kind has, and, folded, the marks one by one. The classifier's number 
   shown and answered, but only MedGemma 2 looks at the image and reasons about it.
 - **An image of another kind than the tool was trained on** gets numbers all the same, and they mean nothing. Its passes
   may scatter or agree, so the interval is no reliable warning. [Show the tool the images it
-  knows](../README.md#images-of-another-kind), and it refers most of the others.
+  knows](limits.md#images-of-another-kind), and it refers most of the others.
 
 It needs nothing beyond the package. With `pip install -e ".[phone]"` the terminal also shows the address as a code for
 the phone's camera, which saves typing it. It has been run with MedGemma 2 behind it (the build with 4 bits a weight, on

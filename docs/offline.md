@@ -1,6 +1,6 @@
 # On the phone itself, without a network
 
-[plug-medical-tools](../README.md). The commands here need [the package](../README.md#install-the-package), in its folder; the app for a
+[plug-medical-tools](../README.md). The commands here need [the package](install.md#install-the-package), in its folder; the app for a
 laptop does not bring them.
 
 The classifier and its validated rule as a web app: the phone runs the network itself, and after the first visit it
@@ -55,7 +55,7 @@ What the export does so that the phone gives what your machine gives:
 - **The folder holds the weights.** Whoever can open its address can copy them: a tunnel's address is public for as
   long as the tunnel runs. No validation image goes into the folder.
 - **What the phone cannot do:** anything before the network other than the declared steps (a crop to the organ, a
-  segmentation), images that are not 8-bit PNG or JPEG, the [check for images of another kind](../README.md#images-of-another-kind),
+  segmentation), images that are not 8-bit PNG or JPEG, the [check for images of another kind](limits.md#images-of-another-kind),
   and the same draws for every case (`seed`). A JPEG is decoded by the phone's own decoder, whose pixels
   can differ from your machine's by a grey level or two.
 - **Size and speed** are those of the network: the folder is the ONNX file (in parts of 32 MB where it is larger)

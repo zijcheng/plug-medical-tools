@@ -588,11 +588,11 @@ def test_the_laptop_is_kept_awake_while_an_image_is_read(tmp_path, monkeypatch):
 
 
 def test_medgemma_is_run_as_everywhere_else():
-    """the README and the app give llama.cpp the same options"""
+    """docs/install.md and the app give llama.cpp the same options"""
     def flags(words):
         return {tuple(w for w in words[i:i + 2] if not w.startswith('-') or w == words[i]) for i in range(len(words)) if words[i].startswith('-')}
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8').replace('\\\n', ' ').split('llama-server -hf ', 1)[1].split('\n')[0].split()
-    assert flags(A.OPTIONS) == flags(readme) - {('--port', '8080')} and ('--image-max-tokens', '1120') in flags(A.OPTIONS)
+    page = (ROOT / 'docs' / 'install.md').read_text(encoding='utf-8').replace('\\\n', ' ').split('llama-server -hf ', 1)[1].split('\n')[0].split()
+    assert flags(A.OPTIONS) == flags(page) - {('--port', '8080')} and ('--image-max-tokens', '1120') in flags(A.OPTIONS)
 
 
 # ------------------------------------------------------------------ the pictures to try

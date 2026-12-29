@@ -188,9 +188,9 @@ def test_the_package_offers_these_names_and_is_this_version():
     assert 'version = "%s"' % medgemma_tools.__version__ in project and 'medgemma-tools = "medgemma_tools.cli:main"' in project      # the command, on every system
 
 
-# ------------------------------------------------------------------ the steps in the README
-def test_the_readme_gives_the_steps_for_each_system():
-    text = (ROOT / 'README.md').read_text(encoding='utf-8')
+# ------------------------------------------------------------------ the steps in docs/install.md
+def test_the_page_on_the_package_gives_the_steps_for_each_system():
+    text = (ROOT / 'docs' / 'install.md').read_text(encoding='utf-8')
     blocks = {name: text.split('**%s**' % name)[1].split('```')[1] for name in ('macOS', 'Windows (PowerShell)', 'Google Colab')}
     assert 'source .venv/bin/activate' in blocks['macOS'] and 'pip install' in blocks['macOS']
     windows = blocks['Windows (PowerShell)']                                     # PowerShell's own way to start the environment; no Unix shell words
